@@ -27,3 +27,4 @@ kubeconfig
 # OS
 .DS_Store
 Thumbs.db
+vmproject.tar.gz
