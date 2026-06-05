@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fault-crashloop
+  namespace: default
+  labels:
+    app: fault-crashloop
+    purpose: fault-injection
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fault-crashloop
+  template:
+    metadata:
+      labels:
+        app: fault-crashloop
+        purpose: fault-injection
+    spec:
+      nodeSelector:
+        role: service
+      containers:
+        - name: crashloop
+          image: busybox:1.36
+          command: ["/bin/sh", "-c"]
+          args: ["echo starting; sleep 3; echo crashing; exit 1"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi

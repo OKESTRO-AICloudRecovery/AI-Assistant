@@ -1,0 +1,232 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: monitoring
+data:
+  loki.yaml: |
+    auth_enabled: false
+
+    server:
+      http_listen_port: 3100
+
+    common:
+      path_prefix: /loki
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+      replication_factor: 1
+      ring:
+        kvstore:
+          store: inmemory
+
+    schema_config:
+      configs:
+        - from: 2024-01-01
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+
+    limits_config:
+      retention_period: 168h
+      reject_old_samples: true
+      reject_old_samples_max_age: 168h
+      allow_structured_metadata: true
+
+    compactor:
+      working_directory: /loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+
+    analytics:
+      reporting_enabled: false
+
+    ruler:
+      storage:
+        type: local
+        local:
+          directory: /etc/loki/rules
+
+      rule_path: /tmp/loki-rules
+
+      alertmanager_url: http://alertmanager.monitoring.svc.cluster.local:9093
+      enable_alertmanager_v2: true
+
+      evaluation_interval: 30s
+      poll_interval: 1m
+
+      enable_api: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-rules
+  namespace: monitoring
+data:
+  log-pattern.yaml: |
+    groups:
+      - name: log-pattern
+        rules:
+
+          # ── 컨테이너 로그에 panic / fatal 출현 ──
+          - alert: LogPanicDetected
+            expr: |
+              sum by (namespace, pod, node, targetHost) (
+                count_over_time({namespace=~".+", namespace!="monitoring"} |~ "(?i)(panic|fatal)" [5m])
+              ) > 0
+            for: 1m
+            labels:
+              instance: "{{ $labels.node }}"
+              targetHost: "{{ $labels.targetHost }}"
+              severity: warning
+              category: log
+            annotations:
+              summary: "Panic/Fatal log in {{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.node }}"
+              description: |
+                최근 5분 내 컨테이너 로그에서 panic 또는 fatal 패턴이 감지되었습니다.
+                애플리케이션 비정상 종료 직전/직후 가능성. 로그 확인 필요.
+                조치 대상 노드: {{ $labels.node }}
+                조치 대상 IP: {{ $labels.targetHost }}
+
+          # ── 에러 로그 급증 (burst) ──
+          - alert: LogErrorBurst
+            expr: |
+              sum by (namespace, pod, node, targetHost) (
+                count_over_time({namespace=~".+", namespace!="monitoring"} |~ "(?i)error" [5m])
+              ) > 10
+            for: 1m
+            labels:
+              instance: "{{ $labels.node }}"
+              targetHost: "{{ $labels.targetHost }}"
+              severity: warning
+              category: log
+            annotations:
+              summary: "Error log burst in {{ $labels.namespace }}/{{ $labels.pod }} on {{ $labels.node }}"
+              description: |
+                최근 5분간 ERROR 로그가 10건을 초과했습니다.
+                특정 컴포넌트의 반복 실패 가능성. 추세 확인 권장.
+                조치 대상 노드: {{ $labels.node }}
+                조치 대상 IP: {{ $labels.targetHost }}
+
+          # ── SSH 인증 실패 (보안) ──
+          - alert: LogSshAuthFailure
+            expr: |
+              sum by (job, node, targetHost, filename) (
+                count_over_time({job="varlogs"} |~ "(Failed password|authentication failure)" [5m])
+              ) > 5
+            for: 1m
+            labels:
+              instance: "{{ $labels.node }}"
+              targetHost: "{{ $labels.targetHost }}"
+              severity: warning
+              category: log
+            annotations:
+              summary: "Multiple SSH auth failures on {{ $labels.node }}"
+              description: |
+                최근 5분간 SSH 인증 실패가 5회를 초과했습니다.
+                무차별 대입 시도 또는 설정 오류 가능성. 보안 점검 필요.
+                조치 대상 노드: {{ $labels.node }}
+                조치 대상 IP: {{ $labels.targetHost }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loki-data
+  namespace: monitoring
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: monitoring
+  labels:
+    app: loki
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: loki
+  template:
+    metadata:
+      labels:
+        app: loki
+    spec:
+      nodeSelector:
+        role: monitoring
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: loki
+          image: grafana/loki:3.1.1
+          args:
+            - -config.file=/etc/loki/loki.yaml
+          ports:
+            - name: http
+              containerPort: 3100
+          resources:
+            requests:
+              cpu: 100m
+              memory: 200Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3100
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki/loki.yaml
+              subPath: loki.yaml
+
+            - name: rules
+              mountPath: /etc/loki/rules
+              readOnly: true
+
+            - name: data
+              mountPath: /loki
+      volumes:
+        - name: config
+          configMap:
+            name: loki-config
+
+        - name: rules
+          configMap:
+            name: loki-rules
+            items:
+              - key: log-pattern.yaml
+                path: fake/log-pattern.yaml
+
+        - name: data
+          persistentVolumeClaim:
+            claimName: loki-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: monitoring
+  labels:
+    app: loki
+spec:
+  selector:
+    app: loki
+  ports:
+    - name: http
+      port: 3100
+      targetPort: 3100
