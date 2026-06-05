@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fault-log-pattern
+  namespace: default
+  labels:
+    app: fault-log-pattern
+    purpose: fault-injection
+spec:
+  nodeSelector:
+    role: service
+  restartPolicy: Always
+  containers:
+    - name: log-generator
+      image: busybox:1.36
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          echo "starting panic-only log fault test";
+          i=0;
+          while true; do
+            i=$((i+1));
+            echo "$(date) normal log message count=$i";
+            echo "$(date) panic: simulated application panic count=$i";
+            sleep 10;
+          done
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 50m
+          memory: 32Mi
