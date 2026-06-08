@@ -1,15 +1,16 @@
 import { Pool } from "pg";
 import { config } from "./config";
 import { logger } from "./logger";
-import type {
-  ExecuteOutcome,
-  RollbackOutcome,
-  RouteInfo,
-  SolutionType,
+import {
+  SOLUTION_TYPES,
+  type ExecuteOutcome,
+  type RollbackOutcome,
+  type RouteInfo,
+  type SolutionType,
 } from "./schema";
 
 let pool: Pool | null = null;
-let initialized = false;
+let initPromise: Promise<void> | null = null;
 
 function getPool(): Pool {
   if (!pool) {
@@ -21,9 +22,7 @@ function getPool(): Pool {
   return pool;
 }
 
-async function initDb(): Promise<void> {
-  if (initialized) return;
-
+async function _doInit(): Promise<void> {
   const db = getPool();
 
   await db.query(`
@@ -31,12 +30,27 @@ async function initDb(): Promise<void> {
     ADD COLUMN IF NOT EXISTS result JSON;
   `);
 
+  // 레거시(text 컬럼) 호환: 이미 JSON이면 불필요하므로 실패해도 무시.
+  await db
+    .query(`
+      ALTER TABLE alert_logs
+      ALTER COLUMN result TYPE JSON USING result::text::json;
+    `)
+    .catch((err: Error) => {
+      logger.warn(
+        { err: err.message },
+        "ALTER COLUMN result TYPE skipped (already JSON or unnecessary)",
+      );
+    });
+
   await db.query(`
     ALTER TABLE alert_logs
     ADD COLUMN IF NOT EXISTS rollback_result JSON;
   `);
+}
 
-  initialized = true;
+async function initDb(): Promise<void> {
+  return (initPromise ??= _doInit());
 }
 
 /**
@@ -84,7 +98,7 @@ export async function getRouteInfo(
   const stored = result.rows[0].result;
   const solutionType = stored.solutionType ?? stored.type;
 
-  if (!solutionType) {
+  if (!solutionType || !SOLUTION_TYPES.includes(solutionType as SolutionType)) {
     return null;
   }
 
