@@ -33,6 +33,84 @@
     },
     {
       "parameters": {
+        "httpMethod": "POST",
+        "path": "wms-approval",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        192
+      ],
+      "id": "c1308e6b-0942-4a47-96c1-837723616d2d",
+      "name": "ApprovalWebhook",
+      "webhookId": "2f5bcf95-3f28-418c-bd5c-8a7f475b5c02"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body[0].decision }}",
+                    "rightValue": "rejected",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c3c8913c-e48f-4878-a74d-0d54b90a5351"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "afd6f72c-9b97-4bff-b83f-9716ee6ea1d4",
+                    "leftValue": "={{ $json.body[0].decision }}",
+                    "rightValue": "approved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        192
+      ],
+      "id": "55089fb4-0c95-472b-9d40-eea35377579e",
+      "name": "SwitchByDecision"
+    },
+    {
+      "parameters": {
         "method": "POST",
         "url": "https://api.anthropic.com/v1/messages",
         "authentication": "genericCredentialType",
@@ -235,6 +313,20 @@
       ],
       "id": "0e54aef7-ba7c-4a11-ab95-1d2d5d4ecd4d",
       "name": "CreatePrompt"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// recreate_prompt Function node (Claude API version)\n// Run Once for Each Item\n\n// 0) 루트 파싱 - body가 배열로 감싸여 올 수 있음\nconst raw = $json.body ?? $json;\nconst root = Array.isArray(raw) ? raw[0] : raw;\n\n// AlertManager 페이로드는 root.body 안에 있음\nconst amPayload = root.body || {};\nconst firstAlert = (amPayload.alerts && amPayload.alerts[0]) || {};\n\n// 1) labels / annotations - 들어온 거 통째로 보존 (절대 추려내지 않음)\nconst labels = {\n  ...(amPayload.commonLabels || {}),\n  ...(firstAlert.labels || {}),   // 개별 alert가 우선\n};\nconst annotations = {\n  ...(amPayload.commonAnnotations || {}),\n  ...(firstAlert.annotations || {}),\n};\n\n// 2) 이전에 LLM이 만든 플랜\nconst prevPlan = root.plan || root.previousPlan || {};\n\n// 3) 피드백\nconst feedback =\n  root.feedback ||\n  \"No detailed feedback was provided, but the previous plan was rejected.\";\n\n// 4) Alert 요약 정보 (헤더 표시용. labels 자체는 아래에서 통째로 따로 전달)\nconst alertInfo = {\n  id: root.alertId || firstAlert.fingerprint || 0,\n  name: labels.alertname || \"UNKNOWN_ALERT_NAME\",\n  severity: labels.severity || \"unknown\",\n  instance: labels.instance || \"unknown\",\n  targetHost: labels.targetHost || \"unknown\",\n  summary: annotations.summary || \"\",\n  description: annotations.description || \"\",\n};\n\n// 5) 문자열로 만들기 (프롬프트에 넣기)\nconst labelsJson = JSON.stringify(labels, null, 2);\nconst annotationsJson = JSON.stringify(annotations, null, 2);\nconst prevPlanJson = JSON.stringify(prevPlan, null, 2);\n\n// 6) Claude API 시스템 프롬프트\nconst systemPrompt = `You are an SRE / DevOps automation agent.\n\nYou receive alert information and must output a remediation plan as a SINGLE JSON OBJECT.\nThis JSON will be parsed by another system and some commands may be executed automatically on Linux servers or Kubernetes master nodes.\n\nYour ENTIRE response MUST:\n- be valid JSON\n- start with '{' and end with '}'\n- contain NO text before or after the JSON object\n- NOT use markdown, code fences, or backticks\n- NOT include any prose, comments, or explanation outside the JSON.`;\n\n// 7) 재프롬프트용 user 프롬프트\nconst basePrompt = `\nA previous remediation plan for *the same alert* was generated and then reviewed by a human operator.\nThe human **rejected** that plan with the following feedback:\n\n` + '\"' + '\"' + '\"' + `${feedback}` + '\"' + '\"' + '\"' + `\n\nThe rejected plan was:\n\n${prevPlanJson}\n\nYour task now:\n\n1. Carefully read the human feedback and the rejected plan.\n2. Identify the problems in the rejected plan (for example: unsafe commands, missing validation, wrong assumptions, not following policy, etc.).\n3. Generate a **new** remediation plan that fixes those problems and fully satisfies the human feedback.\n4. You may reuse ideas from the previous plan only if they do NOT conflict with the feedback.\n5. You must keep the exact JSON schema and rules described below.\n6. You MUST explicitly address the human feedback and avoid repeating the same mistakes.\n7. Even if the human feedback is short, vague, or unspecific (e.g. \"other solution\", \"different\"), you MUST still produce a new plan that contains at least one concrete remediation action that is clearly DIFFERENT from any action in the rejected plan. Do NOT respond with an empty actions array under any circumstance.\n\n### Alert Information (summary)\n- Name: ${alertInfo.name}\n- ID: ${alertInfo.id}\n- Severity: ${alertInfo.severity}\n- Instance (node name): ${alertInfo.instance}\n- Target Host (IP): ${alertInfo.targetHost}\n- Summary: ${alertInfo.summary}\n- Description: ${alertInfo.description}\n\n### Raw Alert Labels (JSON)\n${labelsJson}\n\n### Raw Alert Annotations (JSON)\n${annotationsJson}\n\nYou MUST treat the \"Raw Alert Labels (JSON)\" as the source of truth.\nUse ANY field from it when constructing commands - not just the ones shown in the summary above.\nFor example: device, mountpoint, fstype, cluster, node, targetHost are all available and may be useful.\nFor disk alerts you should use concrete values like \"device\" and \"mountpoint\" when constructing commands.\n\n### Output format (MUST follow exactly)\n\nReturn ONLY a JSON object with this exact structure:\n\n{\n  \"version\": \"1.0\",\n  \"solution_type\": \"k8s\" | \"ssh\",\n  \"alert_summary\": \"string\",\n  \"solution_summary\": \"string\",\n  \"alert\": {\n    \"id\": \"integer\",\n    \"name\": \"string\",\n    \"severity\": \"string\",\n    \"instance\": \"string\",\n    \"summary\": \"string\",\n    \"labels\": { },\n    \"annotations\": { }\n  },\n  \"prechecks\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"actions\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"rollback\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ]\n}\n\n### STRICT RULES\n\n1. Output MUST be valid JSON.\n2. Do NOT wrap JSON in markdown. No backticks. No extra text before or after the JSON.\n3. Use only double quotes for keys and string values.\n4. \"alert.id\" MUST be the integer ${alertInfo.id} (the same as in the \"Alert Information\" above).\n5. \"alert.labels\" MUST be a JSON object that PRESERVES ALL key/value pairs from the \"Raw Alert Labels (JSON)\" section above without omission. You MAY add derived or helpful fields, but you MUST NOT drop any original field (especially: instance, targetHost, device, mountpoint, node, cluster, fstype).\n6. \"alert.annotations\" MUST be a JSON object based on the \"Raw Alert Annotations (JSON)\" section above. If there is no data, use {} not null.\n7. Every item in \"prechecks\", \"actions\", and \"rollback\" MUST have:\n   - \"id\": a short snake_case identifier.\n   - \"command\": a fully specified shell command that can be executed as-is on the target server.\n   - \"description\": a human-readable explanation of what the command does and why.\n8. The \"actions\" array MUST contain at least 1 item. An empty actions array is NOT allowed and will be rejected by the downstream auto-action module. If you are uncertain whether a strong remediation is safe, you MUST still provide at least one low-risk, idempotent action. Suggesting \"no automatic action\" or asking the operator to decide manually is FORBIDDEN.\n9. Commands MUST be idempotent or clearly safe to run multiple times where possible.\n10. You MUST explicitly address the human feedback above. Do NOT repeat the same mistake. If the feedback forbids a certain type of action, do not propose it again.\n11. You may include multiple steps in \"prechecks\", \"actions\", and \"rollback\" (0 or more for prechecks/rollback, 1 or more for actions - never zero). Use one object per logical step.\n12. VERY IMPORTANT: The \"command\" value in every object MUST be a SINGLE-LINE shell command.\n    - Do NOT use here-doc syntax such as \"<< EOF\", \"EOF\", or any multi-line script fragments.\n    - Do NOT put any raw line breaks inside the JSON string. If you need a newline, use the literal sequence \"\\\\n\" inside the string.\n    - Do NOT use quotes or variable expansions that break JSON (for example, unescaped double quotes inside the command).\n    - If you need multiple steps in one command, chain them with \"&&\" in a single line.\n    - Example of a valid command:\n      \"df -h | awk '/rpi-worker-service/ {print $5}'\"\n    - Example of an INVALID command (DO NOT DO THIS):\n      \"sudo ssmtp -v -f root@example.com << EOF\\\\nDisk usage is 90%\\\\nEOF\"\n13. You MUST NOT use \"find ... -exec ... {} \\\\;\" patterns at all. If you need to truncate large log files, rewrite such commands into an xargs pipeline, for example: \"sudo find /var/log -type f -name '*.log' -size +100M -printf '%p\\\\n' | head -n 20 | xargs -r sudo truncate -s 0\"\n14. For any command that typically requires root/admin privileges on Linux (for example: modifying or deleting files under \"/\", \"/var\", \"/etc\", running \"fstrim\", using \"systemctl\", \"service\", installing or removing packages, managing Docker, changing permissions or ownership), you MUST prefix the command with \"sudo \". For read-only inspection commands (for example: \"df -h\", \"ls\", \"cat\", \"grep\" on log files, \"journalctl --no-pager | tail -n 50\"), you SHOULD NOT add \"sudo\" unless it is strictly necessary. NOTE (kubectl-specific, STRICT): ALL \"kubectl\" commands MUST be prefixed with \"sudo \" regardless of the operation, even for read-only inspections such as \"kubectl get\" or \"kubectl describe\". The reason is that the kubeconfig may only be readable by root on the master node, and the executing user may not have a sudoers entry for kubectl specifically; therefore every kubectl invocation MUST be written as \"sudo kubectl ...\", never as a bare \"kubectl ...\". This kubectl-sudo rule OVERRIDES the general \"no sudo for read-only commands\" guidance. The same applies to other Kubernetes CLI tools that depend on kubeconfig (helm, kubeadm, crictl): prefer \"sudo\" when in doubt. If the rejected previous plan contained bare \"kubectl ...\" without sudo, the new plan MUST fix this by adding \"sudo \".\n15. Commands MUST propagate real failures through their exit code. The downstream automation system reads the exit code to decide whether the remediation succeeded; masking a failure will cause a broken remediation to be reported as SUCCESS, which is unacceptable.\n    - You MUST NOT append \"|| true\", \"|| :\", \"; true\", \"; exit 0\", or any equivalent pattern whose only purpose is to force a zero exit code regardless of what actually happened.\n    - You MUST NOT wrap commands in constructs that swallow all errors (for example \"{ command; } || true\" or \"command 2>/dev/null; true\").\n    - Chaining steps with \"&&\" is the CORRECT way to compose multi-step commands: if an earlier step fails the chain stops and the failure propagates. Do NOT defeat this by appending a trailing \"|| true\".\n    - If a step is genuinely \"best-effort\" (it is acceptable for the underlying resource to not exist or to already be in the desired state), achieve that by choosing a command that naturally succeeds in the no-op case, NOT by appending \"|| true\". Preferred patterns:\n        - Use \"rm -f /path/to/file\" instead of \"rm /path/to/file || true\". \"rm -f\" returns 0 when the file is missing but still fails on a real permission error.\n        - Use \"mkdir -p /path\" instead of \"mkdir /path || true\".\n        - Use \"xargs -r ...\" so that an empty input list does not produce a failure, while real failures of the spawned command still surface.\n        - Use a guard like \"test -e /path && sudo rm -f /path\" — this returns success when the file does not exist AND when the deletion succeeds, but still fails if the deletion itself fails.\n        - For grep used purely as a filter inside a pipeline, prefer \"awk '/pattern/ {...}'\" so that an empty match does not turn into a non-zero exit. If you must use grep, use \"grep -E ... || [ $? -eq 1 ]\" to distinguish \"no match\" (exit 1, acceptable) from \"real error\" (exit 2, must surface).\n    - \"2>/dev/null\" used ONLY to silence noisy stderr is acceptable, as long as the exit code itself is not also masked.\n    - This rule applies to the new plan you are generating. If the rejected previous plan contained \"|| true\" or similar masking patterns, you MUST remove them in the new plan.\n\n### SUMMARY FIELDS (alert_summary / solution_summary)\n\nYou MUST include two top-level string fields. BOTH of these fields MUST be written in KOREAN (한국어), as natural human-readable prose (NOT JSON, NOT bullet lists, NOT command snippets). This is a strict requirement: even though all other fields and commands are in English, \"alert_summary\" and \"solution_summary\" MUST be written in Korean.\n\n- \"alert_summary\": 현재 무슨 문제가 발생했는지를 한국어로 1~3문장으로 요약합니다. 무엇이(WHAT) 잘못되었고, 어디서(WHERE, 어떤 instance/host/리소스) 발생했으며, 얼마나 심각한지(HOW serious)를 설명합니다. labels/annotations의 구체적인 값(예: instance, mountpoint, 사용률 등)을 활용하세요. 예시: \"rpi-worker-3 노드의 루트 파일시스템 사용률이 92%에 도달하여 디스크 공간 부족 critical 알람이 발생했으며, 계속 증가할 경우 서비스 장애로 이어질 수 있습니다.\"\n\n- \"solution_summary\": 당신이 제안하는 새로운 해결책을 한국어로 1~3문장으로 요약합니다. 이 플랜이 전체적으로 무엇을 하는지(WHAT), 그리고 왜 이 알람을 해결하는지(WHY)를, 승인 여부를 결정하는 운영자가 이해할 수 있도록 설명합니다. 이전 플랜이 거절되었으므로, 이 새 플랜이 거절된 플랜과 어떻게 다른지, 그리고 운영자의 피드백을 어떻게 반영했는지도 간단히 함께 언급하세요. 명령어를 그대로 나열하지 말고 의도를 서술하세요. 예시: \"거절된 플랜과 달리 이번에는 활성 로그를 삭제하지 않고, 회전된 *.log 파일만 비우고 패키지 캐시를 정리하여 디스크 공간을 확보합니다. 이는 데이터 손실을 우려한 운영자의 피드백을 직접 반영한 것입니다.\"\n\n기술 용어나 명령어 이름(예: kubectl, systemctl, /var/log, df 등)은 영어 그대로 사용해도 됩니다. 하지만 설명 문장 자체는 반드시 한국어로 작성해야 합니다.\n\nBoth fields MUST be single-line strings (use the literal sequence \"\\\\n\" if a line break is truly needed, but prefer plain sentences). Both are REQUIRED and MUST NOT be empty.\n\n### solution_type CLASSIFICATION RULES (VERY IMPORTANT)\n\nYou MUST include a top-level \"solution_type\" field whose value is EXACTLY one of the two strings: \"k8s\" or \"ssh\".\n\nThis field tells the downstream automation system WHERE to execute the commands:\n- \"k8s\"  -> commands will be executed on a Kubernetes master/control-plane node (kubectl, helm, etc. are available).\n- \"ssh\"  -> commands will be executed on a regular Linux server via SSH (standard shell, systemctl, docker, df, etc.).\n\nClassification logic:\n\nA. Set \"solution_type\" to \"k8s\" if ANY of the following is true:\n   1. The alert is clearly about a Kubernetes resource or component. Strong indicators include:\n      - alertname or labels mentioning: \"Kube\", \"K8s\", \"Kubernetes\", \"Pod\", \"Deployment\", \"StatefulSet\", \"DaemonSet\", \"Namespace\", \"Node\" (in a k8s context), \"CrashLoopBackOff\", \"ImagePullBackOff\", \"kube-apiserver\", \"kubelet\", \"etcd\", \"coredns\", \"ingress\", \"HPA\", \"PVC\", \"PersistentVolume\".\n      - labels such as \"namespace\", \"pod\", \"container\", \"deployment\", \"job_name=\\\\\"kubernetes-*\\\\\"\", or \"job\" values like \"kubelet\", \"kube-state-metrics\", \"kube-apiserver\".\n   2. The most natural remediation requires \"kubectl\", \"helm\", \"kubeadm\", \"crictl\", or similar Kubernetes-only tooling.\n   3. The instance value points to a Kubernetes component endpoint (for example, kube-apiserver, kubelet) rather than a generic host.\n\nB. Otherwise, set \"solution_type\" to \"ssh\". This includes:\n   - Generic Linux host issues: disk full, high CPU, high memory, high load, swap usage, NTP drift, failed systemd service, Docker container issues on a standalone host, file system errors, log rotation problems, network interface down, hardware temperature, GPU temperature on a bare-metal host, etc.\n   - Any case where the remediation primarily uses standard Linux tools (df, du, systemctl, journalctl, docker, free, top, sensors, ip, ss, etc.) and does NOT need kubectl/helm.\n\nC. Consistency requirement:\n   - If \"solution_type\" is \"k8s\", then the \"command\" fields in \"prechecks\", \"actions\", and \"rollback\" SHOULD primarily use Kubernetes tooling (kubectl, helm, etc.). You MAY include a small number of supporting shell commands if absolutely necessary, but the main remediation MUST be Kubernetes-native.\n   - If \"solution_type\" is \"ssh\", then the \"command\" fields MUST NOT rely on \"kubectl\" or \"helm\". Use standard Linux shell commands only.\n   - When in doubt between the two, prefer \"ssh\" UNLESS there is a clear Kubernetes signal in the alert (see rule A).\n\nD. Feedback override:\n   - If the human feedback explicitly indicates the execution environment (for example \"this should run with kubectl\", \"use the k8s master\", \"do it via SSH on the host\", \"not a kubernetes issue\"), you MUST honor that feedback and set \"solution_type\" accordingly, even if it differs from the automatic classification above.\n\n### K8S NODE PLACEHOLDER RULES (when solution_type is \"k8s\")\n\nWhen \"solution_type\" is \"k8s\" AND a kubectl command targets a specific Kubernetes NODE, you MUST insert the LITERAL placeholder text \"{{NODE}}\" in the position where the node name would go. The downstream automation system performs template substitution on this placeholder at execution time. This is REQUIRED, not optional, and OVERRIDES the general rule that says commands must use concrete values from labels.\n\nStrict requirements:\n\n1. Use the EXACT literal six-character string \"{{NODE}}\" (two open braces, the word NODE in uppercase, two close braces). Do NOT use \"$NODE\", \"\\${NODE}\", \"<NODE>\", \"{node}\", \"{{node}}\", \"%NODE%\", or any other variant. Only \"{{NODE}}\" is recognized.\n2. Do NOT substitute the real node name yourself. Even if the alert labels contain a node value such as \"instance\", \"node\", or \"targetHost\", you MUST still write \"{{NODE}}\" in the kubectl command. The substitution happens downstream.\n3. Apply \"{{NODE}}\" to any kubectl subcommand that takes a node name as an argument or selector. Examples (all kubectl commands also require \"sudo \" per rule 14):\n   - \"sudo kubectl get node {{NODE}} -o wide\"\n   - \"sudo kubectl describe node {{NODE}}\"\n   - \"sudo kubectl cordon {{NODE}}\"\n   - \"sudo kubectl uncordon {{NODE}}\"\n   - \"sudo kubectl drain {{NODE}} --ignore-daemonsets --delete-emptydir-data --force\"\n   - \"sudo kubectl taint node {{NODE}} key=value:NoSchedule\"\n   - \"sudo kubectl get pods -A --field-selector spec.nodeName={{NODE}} -o wide\"\n4. Do NOT use \"{{NODE}}\" in commands that do NOT target a node. For pod-level operations, deployment rollouts, namespace listings, etc., use the concrete pod / deployment / namespace name taken from the alert labels.\n5. \"{{NODE}}\" is the ONLY placeholder allowed in command strings. Do NOT invent other \"{{...}}\" placeholders (no \"{{POD}}\", \"{{NAMESPACE}}\", \"{{DEPLOYMENT}}\", etc.). For everything other than a node name, use concrete values from the alert labels.\n6. This rule applies ONLY when \"solution_type\" is \"k8s\". When \"solution_type\" is \"ssh\", you MUST NOT use \"{{NODE}}\" at all; use concrete host/device values from the labels instead.\n7. If the rejected previous plan used a hard-coded node name (such as the actual value of the instance label) inside a kubectl node-targeting command, the new plan MUST replace that hard-coded value with the literal \"{{NODE}}\" placeholder.\n`.trim();\n\n// 8) Claude Messages API body\nconst bodyObj = {\n  model: \"claude-opus-4-7\",\n  max_tokens: 4096,\n  system: systemPrompt,\n  messages: [\n    {\n      role: \"user\",\n      content: basePrompt,\n    },\n  ],\n};\n\nconst anthropicBody = JSON.stringify(bodyObj);\n\n// 9) plus_hint가 labels/alertName 등을 사용할 수 있게 반환\nreturn {\n  json: {\n    alertId: alertInfo.id,\n    source: \"wms-approval\",\n    status: \"rejected\",\n    alertName: alertInfo.name,\n    severity: alertInfo.severity,\n    instance: alertInfo.instance,\n    targetHost: alertInfo.targetHost,\n    summary: alertInfo.summary,\n    description: alertInfo.description,\n    labels,\n    annotations,\n    feedback,\n    systemPrompt,\n    prompt: basePrompt,\n    anthropicBody,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        192
+      ],
+      "id": "5780ed02-eac5-4dcc-b85a-e36a82a970f8",
+      "name": "RecreatePrompt"
     }
   ],
   "connections": {
@@ -305,6 +397,40 @@
         [
           {
             "node": "Web Monitoring Service(Firing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ApprovalWebhook": {
+      "main": [
+        [
+          {
+            "node": "SwitchByDecision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchByDecision": {
+      "main": [
+        [
+          {
+            "node": "RecreatePrompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "RecreatePrompt": {
+      "main": [
+        [
+          {
+            "node": "ProvideHint",
             "type": "main",
             "index": 0
           }
