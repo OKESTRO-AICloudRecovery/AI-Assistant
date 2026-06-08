@@ -1,0 +1,6 @@
+# n8n local files
+*.bak
+*.tmp
+.env
+.env.*
+credentials.json
