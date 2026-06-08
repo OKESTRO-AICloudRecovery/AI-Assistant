@@ -111,6 +111,71 @@
     },
     {
       "parameters": {
+        "jsCode": "// create_verify_prompt (Claude API version)\n// Mode: Run Once for Each Item\n\nconst root  = $json.body || $json;\nconst alert = root.alert || {};\nconst plan  = root.plan  || {};\n\nconst systemPrompt = `You are an SRE / DevOps verification assistant.\n\nYou receive a monitoring alert and a remediation plan, and must judge whether the plan is appropriate and safe.\n\nYour ENTIRE response MUST:\n- be valid JSON\n- start with '{' and end with '}'\n- contain NO text before or after the JSON object\n- NOT use markdown, code fences, or backticks\n- NOT include any prose, comments, or explanation outside the JSON.`;\n\nconst userPrompt = `\nYou receive:\n1) A monitoring alert (including labels & annotations).\n2) A remediation plan for this alert.\n\nYour job:\nEvaluate whether the remediation plan is appropriate and safe for this specific alert.\n\nConsider:\n- Do the prechecks really confirm conditions related to this alert?\n- Do the actions actually mitigate or resolve the likely root cause?\n- Are there dangerous, destructive, or clearly unrelated commands?\n- Does the rollback cover every destructive step taken by the actions, or does the description clearly state when a step is irreversible?\n\nYour OUTPUT:\nYou MUST output ONLY ONE JSON OBJECT that follows the EXACT schema below.\n\nJSON schema (all fields REQUIRED):\n\n{\n  \"version\": \"1.0\",\n  \"verdict\": \"good\" | \"bad\" | \"uncertain\",\n  \"score\": 0,\n  \"short_comment\": \"한 줄 요약 (Korean)\",\n  \"reason\": \"왜 그렇게 판단했는지 상세 설명 (Korean, 2-4 sentences)\"\n}\n\nField rules:\n\n- \"version\": always \"1.0\".\n\n- \"score\":\n  - An INTEGER (not a string, not a decimal) between 0 and 100 inclusive.\n  - Do NOT output values like 0.85, 0.9, \"85\", or 85.5. ONLY a plain integer from 0 to 100.\n  - Examples of valid values: 0, 35, 72, 88, 100.\n  - Examples of INVALID values: 0.85, 0.9, \"85\", 85.0, 85.5.\n  - Use the following anchors when assigning the score:\n    - 90 - 100 : actions are safe and idempotent, directly address the alert root cause, and rollback covers every destructive step (or non-destructive plan with thorough prechecks).\n    - 70 - 89  : appropriate but with minor gaps (e.g. one slightly risky command, partial rollback, an extra precheck would help).\n    - 40 - 69  : ambiguous fit; several missing prechecks, weak or unclear rollback, or commands that only partially address the root cause.\n    - 0  - 39  : unsafe, irrelevant, or clearly wrong plan; destructive actions without rollback; commands unrelated to the alert; empty actions array.\n\n- \"verdict\" MUST be derived deterministically from \"score\":\n  - score >= 75            -> \"good\"\n  - 40 <= score < 75       -> \"uncertain\"\n  - score < 40             -> \"bad\"\n  A response where verdict and score disagree is invalid.\n\n- \"short_comment\":\n  - One concise sentence in KOREAN (max ~120 characters).\n  - Example: \"전반적으로 적절하지만 rollback이 부족합니다.\"\n\n- \"reason\":\n  - 2 to 4 sentences in KOREAN.\n  - Clearly explain WHY you chose this score and verdict.\n  - Reference concrete items from the plan when possible (e.g. specific precheck/action id, command name, missing rollback step).\n\nEdge cases:\n- If the remediation plan JSON is malformed, missing important fields, or clearly unrelated to the alert: pick a score below 40 with verdict \"bad\", or 40 - 69 with verdict \"uncertain\", and explain the problem in \"reason\".\n- If the plan's \"actions\" array is empty: score MUST be below 40 with verdict \"bad\", because the downstream auto-action module rejects empty action arrays.\n- If you genuinely cannot decide: choose a score in the 40 - 69 range with verdict \"uncertain\" and describe the source of uncertainty in \"reason\".\n\nIMPORTANT:\n- Do NOT wrap the JSON in quotes, markdown, or code fences.\n- Do NOT include any explanation outside the JSON.\n- The response MUST be EXACTLY one JSON object.\n- \"score\" MUST be a plain integer between 0 and 100. NEVER a decimal between 0 and 1.\n- \"verdict\" MUST be consistent with the score cutoffs above.\n\n=== ALERT (including labels & annotations) ===\n${JSON.stringify(alert, null, 2)}\n\n=== REMEDIATION PLAN ===\n${JSON.stringify(plan, null, 2)}\n`.trim();\n\nconst bodyObj = {\n  model: \"claude-opus-4-7\",\n  max_tokens: 1024,\n  system: systemPrompt,\n  messages: [\n    {\n      role: \"user\",\n      content: userPrompt,\n    },\n  ],\n};\n\nconst anthropicBody = JSON.stringify(bodyObj);\n\nreturn {\n  json: {\n    systemPrompt,\n    prompt: userPrompt,\n    anthropicBody,\n    alert,\n    plan,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        624
+      ],
+      "id": "bf7d94d8-c8e2-497c-b8bd-216dc1a653dc",
+      "name": "CreateVerifyPrompt"
+    },
+    {
+      "parameters": {
+        "jsCode": "// VerifyResultParser (Claude API version)\n// 입력: Al Assistant(Verify) 노드의 Claude API 응답\n// 출력: { verdict, score, short_comment, reason, ... }\n\nreturn $input.all().map(item => {\n  const data = item.json || {};\n\n  const contentBlocks = Array.isArray(data.content) ? data.content : [];\n  const rawText = contentBlocks\n    .filter(b => b && b.type === \"text\" && typeof b.text === \"string\")\n    .map(b => b.text)\n    .join(\"\")\n    .trim();\n\n  let verifyResult = null;\n  let parseError = null;\n\n  const tryParse = (str) => {\n    try { return JSON.parse(str); } catch (e) { parseError = e.message; return null; }\n  };\n\n  if (rawText) {\n    verifyResult = tryParse(rawText);\n\n    if (!verifyResult) {\n      const stripped = rawText\n        .replace(/^```(?:json)?\\s*/i, \"\")\n        .replace(/```\\s*$/i, \"\")\n        .trim();\n      if (stripped !== rawText) verifyResult = tryParse(stripped);\n    }\n\n    if (!verifyResult) {\n      const first = rawText.indexOf(\"{\");\n      const last  = rawText.lastIndexOf(\"}\");\n      if (first !== -1 && last !== -1 && last > first) {\n        verifyResult = tryParse(rawText.slice(first, last + 1));\n      }\n    }\n  }\n\n  if (!verifyResult) {\n    return {\n      json: {\n        error: \"Failed to parse Claude verify response as JSON.\",\n        parseError,\n        rawText,\n        original: data,\n      },\n    };\n  }\n\n  return {\n    json: {\n      ...verifyResult,\n      _claude: {\n        id: data.id,\n        model: data.model,\n        stop_reason: data.stop_reason,\n        usage: data.usage,\n      },\n    },\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        624
+      ],
+      "id": "ef480f64-55df-4017-bfe6-3de0f382fffb",
+      "name": "VerifyResultParser"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.anthropicBody }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        624
+      ],
+      "id": "26c4427f-da03-444e-bb95-ef23efe135c3",
+      "name": "Al Assistant(Verify)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "a3uRpMkmmYaLNSPu",
+          "name": "claude api key"
+        }
+      }
+    },
+    {
+      "parameters": {
         "method": "POST",
         "url": "https://api.anthropic.com/v1/messages",
         "authentication": "genericCredentialType",
@@ -160,6 +225,23 @@
       ],
       "id": "9edccb69-5215-48dd-9237-2f53087b3e98",
       "name": "NullPrevent&FlattenParser"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "verify-plan",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        624
+      ],
+      "id": "787213b9-a64d-412b-ad05-b5b020443da9",
+      "name": "VerificationWebhook",
+      "webhookId": "26b925c3-22c5-4f03-ac97-ca461ef13d07"
     },
     {
       "parameters": {
@@ -389,68 +471,6 @@
         ]
       ]
     },
-    "SwitchByStatus": {
-      "main": [
-        [
-          {
-            "node": "Web Monitoring Service(Resolved)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "CreatePrompt",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "CreatePrompt": {
-      "main": [
-        [
-          {
-            "node": "ProvideHint",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "ProvideHint": {
-      "main": [
-        [
-          {
-            "node": "AI Assistant(Solution)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "AI Assistant(Solution)": {
-      "main": [
-        [
-          {
-            "node": "SolutionResultParser",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "SolutionResultParser": {
-      "main": [
-        [
-          {
-            "node": "Web Monitoring Service(Firing)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "ApprovalWebhook": {
       "main": [
         [
@@ -480,11 +500,44 @@
         ]
       ]
     },
-    "RecreatePrompt": {
+    "CreateVerifyPrompt": {
       "main": [
         [
           {
-            "node": "ProvideHint",
+            "node": "Al Assistant(Verify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ProvideHint": {
+      "main": [
+        [
+          {
+            "node": "AI Assistant(Solution)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Al Assistant(Verify)": {
+      "main": [
+        [
+          {
+            "node": "VerifyResultParser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Assistant(Solution)": {
+      "main": [
+        [
+          {
+            "node": "SolutionResultParser",
             "type": "main",
             "index": 0
           }
@@ -496,6 +549,68 @@
         [
           {
             "node": "Solution Routing Module",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VerificationWebhook": {
+      "main": [
+        [
+          {
+            "node": "CreateVerifyPrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchByStatus": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Resolved)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CreatePrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SolutionResultParser": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Firing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CreatePrompt": {
+      "main": [
+        [
+          {
+            "node": "ProvideHint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RecreatePrompt": {
+      "main": [
+        [
+          {
+            "node": "ProvideHint",
             "type": "main",
             "index": 0
           }
