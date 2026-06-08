@@ -78,6 +78,19 @@ export const config = {
     keyPath: optional("SSH_KEY_PATH", "/run/secrets/aam_key"),
     connectTimeoutMs: optionalNumber("SSH_TIMEOUT_MS", 15000),
     commandTimeoutMs: optionalNumber("SSH_COMMAND_TIMEOUT_MS", 60000),
+
+    /**
+     * 대상 호스트별 SSH 호스트키 핀(MITM 방지). 형식: "host=SHA256:...,host2=SHA256:..."
+     * 비어 있으면 검증을 건너뛰되 경고를 남긴다. (기본값: 기존 동작 유지)
+     * 지문 얻기: ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -
+     */
+    knownHosts: csv("SSH_KNOWN_HOSTS", []),
+
+    /**
+     * true면 핀(SSH_KNOWN_HOSTS)이 없는 호스트는 접속을 거부한다.
+     * 기본 false: 핀이 없으면 경고만 남기고 진행(기존 동작과 동일).
+     */
+    strictHostKey: optionalBoolean("SSH_STRICT_HOST_KEY", false),
   },
 
   command: {

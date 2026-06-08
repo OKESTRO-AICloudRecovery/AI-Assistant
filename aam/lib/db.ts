@@ -8,7 +8,7 @@ import type {
 } from "./schema";
 
 let pool: Pool | null = null;
-let initialized = false;
+let initPromise: Promise<void> | null = null;
 
 function getPool(): Pool {
   if (!pool) {
@@ -20,9 +20,7 @@ function getPool(): Pool {
   return pool;
 }
 
-async function initDb(): Promise<void> {
-  if (initialized) return;
-
+async function _doInit(): Promise<void> {
   const db = getPool();
 
   await db.query(`
@@ -33,16 +31,21 @@ async function initDb(): Promise<void> {
   await db.query(`
     ALTER TABLE alert_logs
     ALTER COLUMN result TYPE JSON USING result::text::json;
-  `).catch(() => {
-    // ignore if the column is already JSON or the conversion is unnecessary
+  `).catch((err: Error) => {
+    logger.warn(
+      { err: err.message },
+      "ALTER COLUMN result TYPE skipped (already JSON or unnecessary)",
+    );
   });
 
   await db.query(`
     ALTER TABLE alert_logs
     ADD COLUMN IF NOT EXISTS rollback_result JSON;
   `);
+}
 
-  initialized = true;
+async function initDb(): Promise<void> {
+  return (initPromise ??= _doInit());
 }
 
 export async function saveExecutionResult(params: {

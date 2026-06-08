@@ -112,7 +112,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: "AAM execution failed",
-        message: error instanceof Error ? error.message : String(error),
+        message: "internal error",
       },
       {
         status: 500,
