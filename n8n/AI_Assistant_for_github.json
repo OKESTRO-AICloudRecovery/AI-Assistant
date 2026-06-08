@@ -1,0 +1,326 @@
+{
+  "name": "AI Assistant_for_github",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alert",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        -32
+      ],
+      "id": "d3b42da3-7166-4703-9117-bb9699848f58",
+      "name": "AlertWebhook",
+      "webhookId": "a9bff432-c0e1-47ed-a427-ce9ab3f6b081"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// plus_hint Function node (Claude API version)\n// 입력: create_prompt 또는 recreate_prompt 출력\n\nconst basePrompt   = $json.prompt || \"\";\nconst systemPrompt = $json.systemPrompt || \"\";\nconst alertName    = $json.alertName || $json.alert?.name || \"\";\n\n// labels는 여러 경로를 커버 (create_prompt / recreate_prompt / WMS 재프롬프트)\nconst labels =\n  $json.labels ||\n  $json.commonLabels ||\n  ($json.alert && $json.alert.labels) ||\n  {};\n\nconst annotations =\n  $json.annotations ||\n  $json.commonAnnotations ||\n  ($json.alert && $json.alert.annotations) ||\n  {};\n\nlet domainHint = \"\";\n\n// DiskAlmostFull 전용 힌트\nif (alertName === \"DiskAlmostFull\") {\n  const device     = labels.device     || \"<unknown device>\";\n  const mountpoint = labels.mountpoint || \"<unknown mountpoint>\";\n  const instance   = labels.instance   || \"<unknown instance>\";\n  const fstype     = labels.fstype     || \"<unknown fstype>\";\n  const job        = labels.job        || \"<unknown job>\";\n\n  domainHint = `\n### Additional context for this alert (DiskAlmostFull)\n\nThis alert comes from node_exporter (job: \"${job}\") on the instance \"${instance}\".\nThe problematic filesystem is:\n\n- Device: \"${device}\"\n- Mountpoint: \"${mountpoint}\"\n- Filesystem type: \"${fstype}\"\n\nYou are troubleshooting *disk space almost full* on this specific filesystem.\n\n#### What your plan MUST do\n\n1. **Prechecks**\n   - Verify the usage of this exact filesystem, not just the whole system.\n   - Prefer commands such as:\n     - \"df -h ${mountpoint} || df -h | grep '${device}' || true\"\n   - Optionally list the top space consumers on that filesystem (e.g. under ${mountpoint}), but be careful to keep commands single-line.\n\n2. **Safe automatic actions**\n   - Your actions should reclaim space **without touching user or critical application data**.\n   - Prefer these kinds of actions:\n     - Remove old temporary files:\n       - \"find /tmp -type f -mtime +1 -delete || true\"\n       - \"find /var/tmp -type f -mtime +1 -delete || true\"\n     - Handle **large log files** under /var/log in a JSON-friendly way, for example:\n       - \"find /var/log -type f -name '*.log' -size +100M -printf '%p\\\\n' | head -n 20 | xargs -r truncate -s 0 || true\"\n   - Make sure your descriptions clearly state that the goal is to free space on \"${device}\" mounted at \"${mountpoint}\".\n\n3. **Things you MUST NOT do**\n   - Do NOT remove or modify:\n     - \"/\", \"/boot\", \"/etc\", \"/usr\", \"/bin\", \"/sbin\", \"/lib\", \"/lib64\"\n     - \"/home\" (user data)\n     - \"/var/lib\" (e.g. databases, docker volumes)\n     - \"/var/lib/docker\" or any container runtime storage\n   - Do NOT use dangerous broad commands like:\n     - \"rm -rf /\", \"rm -rf /*\", \"rm -rf /var/*\", \"rm -rf /home/*\", etc.\n   - Do NOT propose repartitioning, formatting, remounting filesystems, or rebooting the host as an automatic action.\n   - Do NOT use \"fstrim\" as the primary remediation; it will not reduce the usage reported by df/node_exporter and will not clear this alert.\n   - Do NOT use \"find ... -exec ... {} \\\\;\" patterns at all. They make JSON escaping fragile.\n\n4. **Idempotency & safety**\n   - All commands MUST be safe to run multiple times.\n   - Use \"|| true\" when appropriate so that non-critical failures do not break the whole remediation.\n\n5. **Alert metadata in the output**\n   - In your JSON output:\n     - \"alert.labels\" MUST include ALL original labels.\n       - with the same values as the original labels above.\n     - \"alert.annotations\" SHOULD include the human-readable summary/description of this alert (you may add extra helpful text).\n`.trim();\n}\n\n// 최종 user 프롬프트: basePrompt + (옵션) domainHint + 마지막 지시문\nconst finalPrompt = domainHint\n  ? `${basePrompt}\\n\\n${domainHint}\\n\\nNow generate the JSON response for this alert.`\n  : `${basePrompt}\\n\\nNow generate the JSON response for this alert.`;\n\n// Claude Messages API body\nconst bodyObj = {\n  model: \"claude-opus-4-7\",\n  max_tokens: 4096,\n  system: systemPrompt,\n  messages: [\n    {\n      role: \"user\",\n      content: finalPrompt,\n    },\n  ],\n};\n\nconst anthropicBody = JSON.stringify(bodyObj);\n\nreturn {\n  json: {\n    ...$json,\n    prompt: finalPrompt,\n    anthropicBody,\n  },\n};\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        64
+      ],
+      "id": "251dd8fd-c601-4d9a-8671-b41ac129a37b",
+      "name": "ProvideHint"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.anthropicBody }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1168,
+        64
+      ],
+      "id": "62870a51-e373-4d6b-9325-1a721a241750",
+      "name": "AI Assistant(Solution)",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "a3uRpMkmmYaLNSPu",
+          "name": "claude api key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.alerts[0].status }}",
+                    "rightValue": "resolved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    },
+                    "id": "90c266f5-fce2-4112-b1e7-c732d6c7b955"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "917f99d6-7377-48d0-8fc5-92db0e8cbd36",
+                    "leftValue": "={{ $json.body.alerts[0].status }}",
+                    "rightValue": "firing",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        -32
+      ],
+      "id": "3eb470a3-7058-4b12-9505-9794315d0381",
+      "name": "SwitchByStatus"
+    },
+    {
+      "parameters": {
+        "jsCode": "// SolutionResultParser (Claude API version)\n// 입력: AI Assistant(Solution) 의 Claude API 응답\n// 출력: 다음 HTTP 노드(Web Monitoring Service)가 storePlan API 로 보내기 위한\n//       { plan, alert, feedback, callbackUrl } 형태\n\n// 이전 ProvideHint 노드에서 feedback 을 가져온다.\nlet feedback = null;\nlet originalLabels = {};\n\ntry {\n  const hint = $('ProvideHint').first().json;\n  if (hint) {\n    if (hint.feedback) feedback = hint.feedback;\n\n    if (hint.labels) {\n      originalLabels = hint.labels;\n    } else if (hint.alert && hint.alert.labels) {\n      originalLabels = hint.alert.labels;\n    }\n  }\n} catch (e) {\n  feedback = null;\n  originalLabels = {};\n}\n\n// fingerprint 는 firing 분기(처음 알람 도착) 에서만 채운다. AlertWebhook 노드의\n// body.alerts[0].fingerprint 를 그대로 echo. RecreatePrompt 흐름은 AlertWebhook 으로\n// 시작하지 않아 접근 실패하는데, 그 경우 알람은 이미 WMS 에 저장되어 fingerprint 도\n// 함께 들어가 있다 — 추가로 보내지 않아도 WMS 가 기존 값을 유지한다.\nlet fingerprint = null;\ntry {\n  const wh = $('AlertWebhook').first().json;\n  const body = wh && wh.body ? wh.body : wh;\n  const firstAlert = body && Array.isArray(body.alerts) ? body.alerts[0] : null;\n  if (firstAlert && typeof firstAlert.fingerprint === 'string' && firstAlert.fingerprint) {\n    fingerprint = firstAlert.fingerprint;\n  }\n} catch (e) {\n  // 재생성 흐름이라 정상. 이미 저장된 fingerprint 유지.\n}\n\nconst callbackUrl = \"http://10.0.1.102:30582/webhook/wms-approval\";\n\nreturn $input.all().map(item => {\n  const data = item.json || {};\n\n  const contentBlocks = Array.isArray(data.content) ? data.content : [];\n  const rawText = contentBlocks\n    .filter(b => b && b.type === 'text' && typeof b.text === 'string')\n    .map(b => b.text)\n    .join('')\n    .trim();\n\n  let plan = null;\n  let parseError = null;\n\n  const tryParse = (s) => {\n    try { return JSON.parse(s); } catch (e) { parseError = e.message; return null; }\n  };\n\n  if (rawText) {\n    plan = tryParse(rawText);\n    if (!plan) {\n      const stripped = rawText\n        .replace(/^```(?:json)?\\s*/i, '')\n        .replace(/```\\s*$/i, '')\n        .trim();\n      if (stripped !== rawText) plan = tryParse(stripped);\n    }\n    if (!plan) {\n      const first = rawText.indexOf('{');\n      const last  = rawText.lastIndexOf('}');\n      if (first !== -1 && last !== -1 && last > first) {\n        plan = tryParse(rawText.slice(first, last + 1));\n      }\n    }\n  }\n\n  if (!plan) {\n    return {\n      json: {\n        error: 'Failed to parse Claude response as JSON.',\n        parseError,\n        rawText,\n        original: data,\n      },\n    };\n  }\n\n  let finalAlert = plan.alert || {};\n\n  // 라벨은 원본을 강제 주입해 targetHost 등 메타데이터 유실 방지\n  finalAlert.labels = {\n    ...(finalAlert.labels || {}),\n    ...originalLabels\n  };\n\n  // firing 분기일 때만 fingerprint 가 채워져 있고, 재생성 분기엔 null 이라 echo 안 함\n  if (fingerprint) {\n    finalAlert.fingerprint = fingerprint;\n  }\n\n  return {\n    json: {\n      plan,\n      alert: finalAlert,\n      feedback,\n      callbackUrl,\n      _claude: {\n        id: data.id,\n        model: data.model,\n        stop_reason: data.stop_reason,\n        usage: data.usage,\n      },\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        64
+      ],
+      "id": "0e2be88e-73ba-4d17-939b-9b556b76c9f4",
+      "name": "SolutionResultParser"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.122:3000/api/alerts/resolved",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        720,
+        -208
+      ],
+      "id": "6e96b800-1792-4e08-b0ca-f0a225adeacc",
+      "name": "Web Monitoring Service(Resolved)",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "ocf7G5JOwEgzmuMh",
+          "name": "WMS_INGEST_BEARER"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.0.2.122:3000/api/alerts/plan",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  alert: $json.alert,\n  plan: $json.plan,\n  alert_summary: $json.plan.alert_summary,\n  solution_summary: $json.plan.solution_summary,\n  solution_type: $json.plan.solution_type\n}) }}",
+        "options": {
+          "response": {
+            "response": {}
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1632,
+        64
+      ],
+      "id": "95f74f41-e362-4cd8-906c-27773cb98a1b",
+      "name": "Web Monitoring Service(Firing)",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "ocf7G5JOwEgzmuMh",
+          "name": "WMS_INGEST_BEARER"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// create_prompt Function node (Claude API version)\nconst root = $json.body ?? $json;\n\n// Alertmanager 형식 기준\nconst alerts = root.alerts || [];\nconst firstAlert = alerts[0] || {};\n\nconst labels = firstAlert.labels || root.commonLabels || {};\nconst annotations = firstAlert.annotations || root.commonAnnotations || {};\n\nconst alertInfo = {\n  id: null, // 항상 null\n  name: labels.alertname || 'UNKNOWN_ALERT',\n  severity: labels.severity || 'unknown',\n  instance: labels.instance || 'unknown',\n  summary: annotations.summary || '',\n  description: annotations.description || '',\n};\n\n// 디버깅 & LLM 컨텍스트용 JSON 문자열\nconst labelsJson = JSON.stringify(labels, null, 2);\nconst annotationsJson = JSON.stringify(annotations, null, 2);\n\n// Claude API에서는 JSON 강제 모드(format: \"json\")가 없으므로\n// 시스템 프롬프트로 출력 형식을 강하게 통제한다.\nconst systemPrompt = `You are an SRE / DevOps automation agent.\n\nYou receive alert information and must output a remediation plan as a SINGLE JSON OBJECT.\nThis JSON will be parsed by another system and some commands may be executed automatically on Linux servers or Kubernetes master nodes.\n\nYour ENTIRE response MUST:\n- be valid JSON\n- start with '{' and end with '}'\n- contain NO text before or after the JSON object\n- NOT use markdown, code fences, or backticks\n- NOT include any prose, comments, or explanation outside the JSON.`;\n\nconst userPrompt = `\n### Alert Information (summary)\n- Name: ${alertInfo.name}\n- ID: ${alertInfo.id}\n- Severity: ${alertInfo.severity}\n- Instance: ${alertInfo.instance}\n- Summary: ${alertInfo.summary}\n- Description: ${alertInfo.description}\n\n### Raw Alert Labels (JSON)\n${labelsJson}\n\n### Raw Alert Annotations (JSON)\n${annotationsJson}\n\nYou MUST use the label/annotation information above when it is helpful.\nFor example, for disk alerts you should use concrete values like \"device\" and \"mountpoint\" when constructing commands.\n\n### Output format (MUST follow exactly)\n\nReturn ONLY a JSON object with this exact structure:\n\n{\n  \"version\": \"1.0\",\n  \"solution_type\": \"k8s\" | \"ssh\",\n  \"alert_summary\": \"string\",\n  \"solution_summary\": \"string\",\n  \"alert\": {\n    \"id\": null,\n    \"name\": \"string\",\n    \"severity\": \"string\",\n    \"instance\": \"string\",\n    \"summary\": \"string\",\n    \"labels\": { },\n    \"annotations\": { }\n  },\n  \"prechecks\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"actions\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"rollback\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ]\n}\n\n### STRICT RULES\n\n1. Output MUST be valid JSON.\n2. Do NOT wrap JSON in markdown. No backticks. No extra text before or after the JSON.\n3. Use only double quotes for keys and string values.\n4. \"alert.id\" MUST always be null. Do not put a number, string, or any other value there.\n5. \"alert.labels\" MUST be a JSON object. It SHOULD contain the key/value pairs from the \"Raw Alert Labels (JSON)\" section above (you may add derived or helpful fields).\n6. \"alert.annotations\" MUST be a JSON object based on the \"Raw Alert Annotations (JSON)\" section above. If there is no data, use {} not null.\n7. Every item in \"prechecks\", \"actions\", and \"rollback\" MUST have:\n   - \"id\": a short snake_case identifier (for example: \"check_disk_usage\", \"cool_gpu\", \"none\").\n   - \"command\": a shell command string. For rollback, \"command\" MAY be an empty string \"\" ONLY when there is truly nothing to execute.\n   - \"description\": a human-readable explanation of what the command does and why.\n8. The \"actions\" array MUST contain at least 1 item. An empty actions array is NOT allowed and will be rejected by the downstream auto-action module. If you are uncertain whether a strong remediation is safe, you MUST still provide at least one low-risk, idempotent action. Suggesting \"no automatic action\" or asking the operator to decide manually is FORBIDDEN.\n9. The \"rollback\" array MUST always contain at least one object.\n   - If there is no rollback to execute, return a single object like:\n     {\n       \"id\": \"none\",\n       \"command\": \"\",\n       \"description\": \"No rollback necessary because no persistent changes were made.\"\n     }\n10. Never use placeholders like <server>, <path>, <user>. Use concrete values from the alert information or safe defaults. EXCEPTION: the literal text \"{{NODE}}\" (exactly six characters: \"{{\", then NODE in uppercase, then \"}}\") is an allowed and REQUIRED placeholder in kubectl commands that target a specific Kubernetes node. See the \"K8S NODE PLACEHOLDER RULES\" section below.\n11. Commands MUST be idempotent or clearly safe to run multiple times where possible.\n12. VERY IMPORTANT: The \"command\" value in every object MUST be a SINGLE-LINE shell command.\n    - Do NOT use here-doc syntax such as \"<< EOF\", \"EOF\", or any multi-line script fragments.\n    - Do NOT put any raw line breaks inside the JSON string. If you need a newline, use the literal sequence \"\\\\n\" inside the string.\n    - Do NOT use quotes or variable expansions that break JSON (for example, unescaped double quotes inside the command).\n    - If you need multiple steps in one command, chain them with \"&&\" in a single line.\n    - Example of a valid command:\n      \"df -h | awk '/rpi-worker-service/ {print $5}'\"\n    - Example of an INVALID command (DO NOT DO THIS):\n      \"sudo ssmtp -v -f root@example.com << EOF\\\\nDisk usage is 90%\\\\nEOF\"\n13. You MUST NOT use \"find ... -exec ... {} \\\\;\" patterns at all. If you need to truncate large log files, rewrite such commands into an xargs pipeline, for example: \"sudo find /var/log -type f -name '*.log' -size +100M -printf '%p\\\\n' | head -n 20 | xargs -r sudo truncate -s 0\"\n14. For any command that typically requires root/admin privileges on Linux (for example: modifying or deleting files under \"/\", \"/var\", \"/etc\", running \"fstrim\", using \"systemctl\", \"service\", installing or removing packages, managing Docker, changing permissions or ownership), you MUST prefix the command with \"sudo \". For read-only inspection commands (for example: \"df -h\", \"ls\", \"cat\", \"grep\" on log files, \"journalctl --no-pager | tail -n 50\"), you SHOULD NOT add \"sudo\" unless it is strictly necessary. NOTE (kubectl-specific, STRICT): ALL \"kubectl\" commands MUST be prefixed with \"sudo \" regardless of the operation, even for read-only inspections such as \"kubectl get\" or \"kubectl describe\". The reason is that the kubeconfig may only be readable by root on the master node, and the executing user may not have a sudoers entry for kubectl specifically; therefore every kubectl invocation MUST be written as \"sudo kubectl ...\", never as a bare \"kubectl ...\". This kubectl-sudo rule OVERRIDES the general \"no sudo for read-only commands\" guidance. The same applies to other Kubernetes CLI tools that depend on kubeconfig (helm, kubeadm, crictl): prefer \"sudo\" when in doubt.\n15. Commands MUST propagate real failures through their exit code. The downstream automation system reads the exit code to decide whether the remediation succeeded; masking a failure will cause a broken remediation to be reported as SUCCESS, which is unacceptable.\n    - You MUST NOT append \"|| true\", \"|| :\", \"; true\", \"; exit 0\", or any equivalent pattern whose only purpose is to force a zero exit code regardless of what actually happened.\n    - You MUST NOT wrap commands in constructs that swallow all errors (for example \"{ command; } || true\" or \"command 2>/dev/null; true\").\n    - Chaining steps with \"&&\" is the CORRECT way to compose multi-step commands: if an earlier step fails the chain stops and the failure propagates. Do NOT defeat this by appending a trailing \"|| true\".\n    - If a step is genuinely \"best-effort\" (it is acceptable for the underlying resource to not exist or to already be in the desired state), achieve that by choosing a command that naturally succeeds in the no-op case, NOT by appending \"|| true\". Preferred patterns:\n        - Use \"rm -f /path/to/file\" instead of \"rm /path/to/file || true\". \"rm -f\" returns 0 when the file is missing but still fails on a real permission error.\n        - Use \"mkdir -p /path\" instead of \"mkdir /path || true\".\n        - Use \"xargs -r ...\" so that an empty input list does not produce a failure, while real failures of the spawned command still surface.\n        - Use a guard like \"test -e /path && sudo rm -f /path\" — this returns success when the file does not exist AND when the deletion succeeds, but still fails if the deletion itself fails.\n        - For grep used purely as a filter inside a pipeline, prefer \"awk '/pattern/ {...}'\" so that an empty match does not turn into a non-zero exit. If you must use grep, use \"grep -E ... || [ $? -eq 1 ]\" to distinguish \"no match\" (exit 1, acceptable) from \"real error\" (exit 2, must surface).\n    - \"2>/dev/null\" used ONLY to silence noisy stderr is acceptable, as long as the exit code itself is not also masked.\n\n### SUMMARY FIELDS (alert_summary / solution_summary)\n\nYou MUST include two top-level string fields. BOTH of these fields MUST be written in KOREAN (한국어), as natural human-readable prose (NOT JSON, NOT bullet lists, NOT command snippets). This is a strict requirement: even though all other fields and commands are in English, \"alert_summary\" and \"solution_summary\" MUST be written in Korean.\n\n- \"alert_summary\": 현재 무슨 문제가 발생했는지를 한국어로 1~3문장으로 요약합니다. 무엇이(WHAT) 잘못되었고, 어디서(WHERE, 어떤 instance/host/리소스) 발생했으며, 얼마나 심각한지(HOW serious)를 설명합니다. labels/annotations의 구체적인 값(예: instance, mountpoint, 사용률 등)을 활용하세요. 예시: \"rpi-worker-3 노드의 루트 파일시스템 사용률이 92%에 도달하여 디스크 공간 부족 critical 알람이 발생했으며, 계속 증가할 경우 서비스 장애로 이어질 수 있습니다.\"\n\n- \"solution_summary\": 당신이 제안하는 해결책을 한국어로 1~3문장으로 요약합니다. 이 플랜이 전체적으로 무엇을 하는지(WHAT), 그리고 왜 이 알람을 해결하는지(WHY)를, 승인 여부를 결정하는 운영자가 이해할 수 있도록 설명합니다. 명령어를 그대로 나열하지 말고 의도를 서술하세요. 예시: \"먼저 현재 디스크 사용량을 점검한 뒤, /var/log 아래의 오래된 로그 파일을 안전하게 비우고 apt 캐시를 정리하여 공간을 확보합니다. 사전 점검은 읽기 전용이라 반복 실행해도 안전합니다.\"\n\n기술 용어나 명령어 이름(예: kubectl, systemctl, /var/log, df 등)은 영어 그대로 사용해도 됩니다. 하지만 설명 문장 자체는 반드시 한국어로 작성해야 합니다.\n\nBoth fields MUST be single-line strings (use the literal sequence \"\\\\n\" if a line break is truly needed, but prefer plain sentences). Both are REQUIRED and MUST NOT be empty.\n\n### solution_type CLASSIFICATION RULES (VERY IMPORTANT)\n\nYou MUST include a top-level \"solution_type\" field whose value is EXACTLY one of the two strings: \"k8s\" or \"ssh\".\n\nThis field tells the downstream automation system WHERE to execute the commands:\n- \"k8s\"  -> commands will be executed on a Kubernetes master/control-plane node (kubectl, helm, etc. are available).\n- \"ssh\"  -> commands will be executed on a regular Linux server via SSH (standard shell, systemctl, docker, df, etc.).\n\nClassification logic:\n\nA. Set \"solution_type\" to \"k8s\" if ANY of the following is true:\n   1. The alert is clearly about a Kubernetes resource or component. Strong indicators include:\n      - alertname or labels mentioning: \"Kube\", \"K8s\", \"Kubernetes\", \"Pod\", \"Deployment\", \"StatefulSet\", \"DaemonSet\", \"Namespace\", \"Node\" (in a k8s context), \"CrashLoopBackOff\", \"ImagePullBackOff\", \"kube-apiserver\", \"kubelet\", \"etcd\", \"coredns\", \"ingress\", \"HPA\", \"PVC\", \"PersistentVolume\".\n      - labels such as \"namespace\", \"pod\", \"container\", \"deployment\", \"job_name=\\\\\"kubernetes-*\\\\\"\", or \"job\" values like \"kubelet\", \"kube-state-metrics\", \"kube-apiserver\".\n   2. The most natural remediation requires \"kubectl\", \"helm\", \"kubeadm\", \"crictl\", or similar Kubernetes-only tooling.\n   3. The instance value points to a Kubernetes component endpoint (for example, kube-apiserver, kubelet) rather than a generic host.\n\nB. Otherwise, set \"solution_type\" to \"ssh\". This includes:\n   - Generic Linux host issues: disk full, high CPU, high memory, high load, swap usage, NTP drift, failed systemd service, Docker container issues on a standalone host, file system errors, log rotation problems, network interface down, hardware temperature, GPU temperature on a bare-metal host, etc.\n   - Any case where the remediation primarily uses standard Linux tools (df, du, systemctl, journalctl, docker, free, top, sensors, ip, ss, etc.) and does NOT need kubectl/helm.\n\nC. Consistency requirement:\n   - If \"solution_type\" is \"k8s\", then the \"command\" fields in \"prechecks\", \"actions\", and \"rollback\" SHOULD primarily use Kubernetes tooling (kubectl, helm, etc.). You MAY include a small number of supporting shell commands if absolutely necessary, but the main remediation MUST be Kubernetes-native.\n   - If \"solution_type\" is \"ssh\", then the \"command\" fields MUST NOT rely on \"kubectl\" or \"helm\". Use standard Linux shell commands only.\n   - When in doubt between the two, prefer \"ssh\" UNLESS there is a clear Kubernetes signal in the alert (see rule A).\n\n### K8S NODE PLACEHOLDER RULES (when solution_type is \"k8s\")\n\nWhen \"solution_type\" is \"k8s\" AND a kubectl command targets a specific Kubernetes NODE, you MUST insert the LITERAL placeholder text \"{{NODE}}\" in the position where the node name would go. The downstream automation system performs template substitution on this placeholder at execution time. This is REQUIRED, not optional.\n\nStrict requirements:\n\n1. Use the EXACT literal six-character string \"{{NODE}}\" (two open braces, the word NODE in uppercase, two close braces). Do NOT use \"$NODE\", \"\\${NODE}\", \"<NODE>\", \"{node}\", \"{{node}}\", \"%NODE%\", or any other variant. Only \"{{NODE}}\" is recognized.\n2. Do NOT substitute the real node name yourself. Even if the alert labels contain a node value such as \"instance\" or \"node\", you MUST still write \"{{NODE}}\" in the kubectl command. The substitution happens downstream.\n3. Apply \"{{NODE}}\" to any kubectl subcommand that takes a node name as an argument or selector. Examples (all kubectl commands also require \"sudo \" per rule 14):\n   - \"sudo kubectl get node {{NODE}} -o wide\"\n   - \"sudo kubectl describe node {{NODE}}\"\n   - \"sudo kubectl cordon {{NODE}}\"\n   - \"sudo kubectl uncordon {{NODE}}\"\n   - \"sudo kubectl drain {{NODE}} --ignore-daemonsets --delete-emptydir-data --force\"\n   - \"sudo kubectl taint node {{NODE}} key=value:NoSchedule\"\n   - \"sudo kubectl get pods -A --field-selector spec.nodeName={{NODE}} -o wide\"\n4. Do NOT use \"{{NODE}}\" in commands that do NOT target a node. For pod-level operations, deployment rollouts, namespace listings, etc., use the concrete pod / deployment / namespace name taken from the alert labels.\n5. \"{{NODE}}\" is the ONLY placeholder allowed in command strings. Do NOT invent other \"{{...}}\" placeholders (no \"{{POD}}\", \"{{NAMESPACE}}\", \"{{DEPLOYMENT}}\", etc.). For everything other than a node name, use concrete values from the alert labels.\n6. This rule applies ONLY when \"solution_type\" is \"k8s\". When \"solution_type\" is \"ssh\", you MUST NOT use \"{{NODE}}\" at all; use concrete host/device values from the labels instead.\n`.trim();\n\n// Claude Messages API body\nconst bodyObj = {\n  model: \"claude-opus-4-7\",\n  max_tokens: 4096,\n  system: systemPrompt,\n  messages: [\n    {\n      role: \"user\",\n      content: userPrompt,\n    },\n  ],\n};\n\nconst anthropicBody = JSON.stringify(bodyObj);\n\nreturn {\n  json: {\n    alertId: alertInfo.id,\n    source: \"alertmanager\",\n    status: root.status,\n    alertName: alertInfo.name,\n    severity: alertInfo.severity,\n    instance: alertInfo.instance,\n    summary: alertInfo.summary,\n    description: alertInfo.description,\n    labels,\n    annotations,\n    systemPrompt,\n    prompt: userPrompt,\n    anthropicBody,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -32
+      ],
+      "id": "0e54aef7-ba7c-4a11-ab95-1d2d5d4ecd4d",
+      "name": "CreatePrompt"
+    }
+  ],
+  "connections": {
+    "AlertWebhook": {
+      "main": [
+        [
+          {
+            "node": "SwitchByStatus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchByStatus": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Resolved)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CreatePrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CreatePrompt": {
+      "main": [
+        [
+          {
+            "node": "ProvideHint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ProvideHint": {
+      "main": [
+        [
+          {
+            "node": "AI Assistant(Solution)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Assistant(Solution)": {
+      "main": [
+        [
+          {
+            "node": "SolutionResultParser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SolutionResultParser": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Firing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a92651f0-91bb-4e21-94a2-841206154f7f",
+  "meta": {
+    "instanceId": "ad365711989b900afd1a3c971d386dc076855712098325bb4417a468134005ee"
+  },
+  "id": "1eKQxPe1YphiX8ka",
+  "tags": []
+}
