@@ -8,3 +8,16 @@ dist/
 .DS_Store
 *.log
 .vercel
+
+# Archives / build artifacts (방어적 — 하위 앱 gitignore가 못 잡는 위치 대비)
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.tsbuildinfo
+
+# Secrets / keys (저장소 어디에 있든 차단)
+*.pem
+*.key
+id_rsa
+id_ed25519
