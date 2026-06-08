@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { config } from "./config";
 import { getClientIp, isAllowedIp } from "./ip";
 
@@ -26,7 +27,13 @@ export function verifyRequestAuth(request: Request):
   const authorization = request.headers.get("authorization") || "";
   const expected = `Bearer ${config.auth.bearerToken}`;
 
-  if (authorization !== expected) {
+  const authBuf = Buffer.from(authorization.padEnd(expected.length));
+  const expBuf = Buffer.from(expected.padEnd(authorization.length));
+  const tokenValid =
+    authBuf.length === expBuf.length &&
+    crypto.timingSafeEqual(authBuf, expBuf);
+
+  if (!tokenValid) {
     return {
       ok: false,
       status: 401,
