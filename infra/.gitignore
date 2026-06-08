@@ -27,4 +27,9 @@ kubeconfig
 # OS
 .DS_Store
 Thumbs.db
-vmproject.tar.gz
+
+# 아카이브 일반 (vmproject.tar.gz 뿐 아니라 모든 압축 산출물 차단)
+*.tar
+*.tar.gz
+*.tgz
+*.zip
