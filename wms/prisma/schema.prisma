@@ -1,0 +1,124 @@
+// nkey01/laravel-wms 의 Laravel 마이그레이션을 옮긴 스키마.
+// PostgreSQL 운영 가정: 컨테이너 db 서비스(postgres:16-alpine)와 통신한다.
+
+generator client {
+  provider      = "prisma-client-js"
+  // 로컬(macOS arm64/x64) + Docker(amd64 alpine musl) 양쪽에서 동작하도록 둘 다 명시.
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @db.VarChar(50)
+  password  String
+  name      String   @db.VarChar(100)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  nodes     Node[]
+
+  @@map("users")
+}
+
+model Alert {
+  id           Int        @id @default(autoincrement())
+  name         String
+  severity     String
+  instance     String
+  summary      String
+  // 사람이 읽기 쉬운 한 문장짜리 한글 문제 요약 (UI 노출용)
+  koSummary    String?    @map("ko_summary")
+  // 카테고리 분류용 (e.g. "디스크", "CPU", "네트워크"). 없으면 name 기반 fallback
+  category     String?
+  // Prometheus payload — JSON 문자열로 저장 (코드에서 JSON.parse)
+  labels       String?
+  annotations  String?
+  // n8n LLM 이 만든 알람 요약 페이로드 — JSON 문자열로 저장. 구조는 미정 (LLM 출력 형태에 따라 달라짐)
+  alertSummary String?    @map("alert_summary")
+  // Alertmanager fingerprint — 같은 라벨 셋의 firing/resolved 이벤트를 매칭하는 키.
+  // 한 incident 내에서는 동일하게 유지되며, resolved 된 뒤 같은 장애가 재발하면 새 row 가 생긴다 (→ 같은 fingerprint 의 row 가 history 로 남는다).
+  // "active(unseen/regenerating/in_progress) 상태에서 같은 fingerprint 는 하나뿐" 제약은 partial unique index 로 강제한다
+  // (alerts_fingerprint_active_unique — migration 20260601* 참조). Prisma 가 partial unique 를 표현하지 못하므로 컬럼 단위 @unique 는 두지 않는다.
+  fingerprint  String?
+  // unseen / regenerating / in_progress / done / resolved
+  status       String     @default("unseen")
+  // resolved 로 닫힐 때 그 원인을 기록한다.
+  //   manual : 직전 status 가 done — 사용자가 적용한 해결책 덕분
+  //   auto   : 직전 status 가 unseen / regenerating / in_progress — 알람이 알아서 해소
+  // 아직 resolved 가 아니거나 마이그레이션 이전의 과거 row 는 NULL.
+  resolutionType String?  @map("resolution_type")
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  logs         AlertLog[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([fingerprint])
+  @@map("alerts")
+}
+
+// 노드 인벤토리. 알람이 한 번도 안 들어온 노드도 메인 그리드에 "정상"으로 보이도록 별도 관리한다.
+// kind:
+//   host       — 물리/가상 머신. ip 또는 hostname 으로 alerts.instance 와 매칭.
+//   cluster    — 쿠버네티스 클러스터. labels.cluster 로 매칭.
+//   deployment — k8s Deployment. labels.deployment + (선택) cluster/namespace 로 매칭.
+//   pod        — k8s Pod. labels.pod + (선택) namespace 로 매칭.
+// 매칭/색 계산 로직은 src/lib/nodes.ts 참조.
+model Node {
+  id        Int      @id @default(autoincrement())
+  kind      String
+  name      String
+  // 그리드 섹션 그룹핑용 자유 라벨 (예: "WMS-Prod", "k8s-dev"). null 이면 "(미분류)"로 묶임.
+  group     String?  @map("group_name")
+  ip        String?
+  hostname  String?
+  cluster   String?
+  namespace String?
+  // 향후 확장용 자유 JSON 문자열.
+  metadata  String?
+  // 노드를 등록한 사용자. 본인이 등록한 노드와 그에 매칭되는 알람만 보이도록 분리하는 데 사용.
+  // 마이그레이션 이전 row 와 사용자 삭제로 owner 가 사라진 row 는 NULL — 이 노드들은 어느 사용자에게도 표시되지 않는다.
+  ownerId   String?  @map("owner_id") @db.VarChar(50)
+  owner     User?    @relation(fields: [ownerId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([kind])
+  @@index([group])
+  @@index([ownerId])
+  @@map("nodes")
+}
+
+model AlertLog {
+  id                Int       @id @default(autoincrement())
+  alertId           Int       @map("alert_id")
+  feedback          String?
+  // n8n 이 보낸 해결 계획 / 결과 — JSON 문자열
+  plan              String?
+  result            String?
+  // 해결 계획 / 결과를 사람이 읽기 쉬운 한 문장 한글로 요약 (UI 노출용)
+  koPlanSummary     String?   @map("ko_plan_summary")
+  koResultSummary   String?   @map("ko_result_summary")
+  // n8n LLM 이 만든 해결책 요약 페이로드 — JSON 문자열로 저장.
+  solutionSummary   String?   @map("solution_summary")
+  // 해결책 적용 방식 — 현재 "k8s" / "ssh" 두 종류. 자유 문자열로 두고 화면에서만 알려진 값을 예쁘게 표시한다.
+  solutionType      String?   @map("solution_type")
+  isApprove         Boolean?  @map("is_approve")
+  // 한 해결책에 대해 최신 검증 결과 1건만 저장 (재검증 시 덮어씀).
+  // verify_result 는 { verdict, score, short_comment, reason } 형태의 JSON 문자열.
+  verifyResult      String?   @map("verify_result")
+  verifiedAt        DateTime? @map("verified_at") @db.Timestamptz(6)
+  // 롤백 실행 기록 — SRM 으로 롤백을 성공적으로 보낸 시점에 채워진다. 한 log 당 1회만 허용.
+  rollbackAppliedAt DateTime? @map("rollback_applied_at") @db.Timestamptz(6)
+  rollbackBy        String?   @map("rollback_by") @db.VarChar(50)
+  // SRM 응답 본문 — JSON 이면 JSON 문자열, 아니면 raw text. 디버깅용으로 그대로 보관.
+  rollbackResult    String?   @map("rollback_result")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  alert             Alert     @relation(fields: [alertId], references: [id], onDelete: Cascade)
+
+  @@map("alert_logs")
+}
