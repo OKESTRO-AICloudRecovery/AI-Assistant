@@ -84,11 +84,20 @@ export function proxy(req: NextRequest) {
     return NextResponse.next();
   }
 
-  const token = getBearerToken(req);
+  // 클라이언트 fetch/네비게이션은 Authorization 헤더를, 하드 로드(새로고침)는
+  // 헤더가 없으므로 쿠키를 본다. 둘 중 하나라도 유효하면 통과.
+  const token =
+    getBearerToken(req) ?? req.cookies.get("wms_auth_token")?.value ?? null;
   if (!token || !verifyAuthToken(token)) {
+    const original = pathname + (req.nextUrl.search || "");
     const url = req.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";
+    // 새로고침(하드 로드)으로 들어온 경우, 토큰을 되찾은 뒤 원래 페이지로 돌아올 수 있도록
+    // next 로 보존한다. 홈/로그인은 기본 목적지라 보존하지 않는다.
+    if (pathname !== "/" && pathname !== "/login") {
+      url.searchParams.set("next", original);
+    }
     return NextResponse.redirect(url);
   }
   return NextResponse.next();
