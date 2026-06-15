@@ -3,6 +3,8 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { NODE_KINDS, NODE_KIND_LABEL, UNSET_GROUP_LABEL, type NodeKind } from "@/lib/nodes";
+import { usePasswordGate } from "../PasswordGate";
+import { usePagination, PaginationControls } from "../Pagination";
 
 type NodeItem = {
   id: number;
@@ -160,6 +162,72 @@ const MATCH_GUIDE: Record<NodeKind, Guide> = {
     example:
       'deployment="fault-crashloop"  /  pod="fault-crashloop-65fdfd4c7f-stdz6" → fault-crashloop',
   },
+  statefulset: {
+    title: "StatefulSet 매칭",
+    subtitle:
+      "노드의 \"이름\" 필드가 알람의 statefulset 라벨, 혹은 pod 라벨에서 추론된 StatefulSet 이름과 정확히 같을 때 매칭됩니다.",
+    rows: [
+      {
+        input: "이름",
+        required: "필수",
+        labels: ["statefulset", "pod (앞부분 추론)"],
+        rule:
+          "노드 이름 ↔ statefulset 라벨과 정확 일치. 라벨이 없고 pod 라벨이 \"{이름}-{순번}\" 형식(예: db-0)이면 앞 \"{이름}\" 부분을 추론해 매칭.",
+      },
+      {
+        input: "그룹",
+        required: "표시용",
+        labels: [],
+        rule: "카드 묶음용.",
+      },
+      {
+        input: "Cluster",
+        required: "선택",
+        labels: ["cluster"],
+        rule: "비워두면 모든 클러스터의 동명 StatefulSet 와 매칭. 입력 시 cluster 라벨과도 일치해야 함.",
+      },
+      {
+        input: "Namespace",
+        required: "선택",
+        labels: ["namespace"],
+        rule: "비워두면 모든 네임스페이스와 매칭. 입력 시 namespace 라벨과도 일치해야 함.",
+      },
+    ],
+    example: 'statefulset="db"  /  pod="db-0" → db',
+  },
+  daemonset: {
+    title: "DaemonSet 매칭",
+    subtitle:
+      "노드의 \"이름\" 필드가 알람의 daemonset 라벨, 혹은 pod 라벨에서 추론된 DaemonSet 이름과 정확히 같을 때 매칭됩니다.",
+    rows: [
+      {
+        input: "이름",
+        required: "필수",
+        labels: ["daemonset", "pod (앞부분 추론)"],
+        rule:
+          "노드 이름 ↔ daemonset 라벨과 정확 일치. 라벨이 없고 pod 라벨이 \"{이름}-{해시 5자}\" 형식이면 앞 \"{이름}\" 부분을 추론해 매칭.",
+      },
+      {
+        input: "그룹",
+        required: "표시용",
+        labels: [],
+        rule: "카드 묶음용.",
+      },
+      {
+        input: "Cluster",
+        required: "선택",
+        labels: ["cluster"],
+        rule: "비워두면 모든 클러스터의 동명 DaemonSet 와 매칭. 입력 시 cluster 라벨과도 일치해야 함.",
+      },
+      {
+        input: "Namespace",
+        required: "선택",
+        labels: ["namespace"],
+        rule: "비워두면 모든 네임스페이스와 매칭. 입력 시 namespace 라벨과도 일치해야 함.",
+      },
+    ],
+    example: 'daemonset="node-exporter"  /  pod="node-exporter-abc12" → node-exporter',
+  },
 };
 
 export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[] }) {
@@ -169,6 +237,8 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
   const [filter, setFilter] = useState<FilterState>(EMPTY_FILTER);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  // 삭제 직전 계정 비밀번호 확인 모달.
+  const { requestPassword, element: passwordGate } = usePasswordGate();
 
   // 필터 옵션 — 현재 등록된 노드에서 unique 값 추출. kind 가 좁혀지면 group/cluster/namespace 도 그 안에서만.
   // 사용자가 kind 를 바꿔 옵션이 사라지더라도 선택값이 stale 일 수 있어 effective state 는
@@ -176,6 +246,7 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
   const options = useMemo(() => buildOptions(nodes, filter.kind), [nodes, filter.kind]);
 
   const filteredNodes = useMemo(() => filterNodes(nodes, filter), [nodes, filter]);
+  const { pageItems, page, setPage, totalPages } = usePagination(filteredNodes, 20);
   const filterActive =
     filter.kind !== "" ||
     filter.group !== "" ||
@@ -188,6 +259,10 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
     setError(null);
     if (!form.name.trim()) {
       setError("name 은 필수입니다.");
+      return;
+    }
+    if (!form.group.trim()) {
+      setError("그룹은 필수입니다. (그룹별 보기 카드로 묶입니다)");
       return;
     }
     const res = await fetch("/api/nodes", {
@@ -207,10 +282,15 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
   }
 
   async function handleDelete(id: number) {
-    if (!confirm("이 노드를 삭제할까요?")) return;
-    const res = await fetch(`/api/nodes/${id}`, { method: "DELETE" });
+    const password = await requestPassword("이 노드를 삭제할까요?");
+    if (password == null) return; // 취소
+    const res = await fetch(`/api/nodes/${id}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
     if (!res.ok) {
-      alert(`삭제 실패 (${res.status})`);
+      alert(res.status === 401 ? "비밀번호가 일치하지 않습니다." : `삭제 실패 (${res.status})`);
       return;
     }
     setNodes((prev) => prev.filter((n) => n.id !== id));
@@ -227,7 +307,12 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
       body: JSON.stringify({ group: payload }),
     });
     if (!res.ok) {
-      alert(`그룹 변경 실패 (${res.status})`);
+      const j = await safeJson(res);
+      alert(
+        j?.error === "group_required_no_cluster"
+          ? "이 노드는 클러스터에 속하지 않아 그룹을 비울 수 없습니다."
+          : `그룹 변경 실패 (${res.status})`,
+      );
       return false;
     }
     setNodes((prev) =>
@@ -244,14 +329,15 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
 
   return (
     <section className="nodes-manager">
+      {passwordGate}
       <form className="nodes-manager__form" onSubmit={handleSubmit}>
         <h2 className="nodes-manager__form-title">새 노드 추가</h2>
 
-        <div className="nodes-manager__guide" aria-live="polite">
-          <div className="nodes-manager__guide-head">
+        <details className="nodes-manager__guide">
+          <summary className="nodes-manager__guide-head">
             <span className="nodes-manager__guide-title">{guide.title}</span>
             <span className="nodes-manager__guide-sub">{guide.subtitle}</span>
-          </div>
+          </summary>
           <table className="nodes-manager__guide-table">
             <thead>
               <tr>
@@ -293,7 +379,7 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
               <code>{guide.example}</code>
             </div>
           )}
-        </div>
+        </details>
 
         <div className="nodes-manager__form-grid">
           <Field label="종류">
@@ -318,7 +404,7 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
             />
           </Field>
 
-          <Field label="그룹 (선택)">
+          <Field label="그룹" required>
             <input
               type="text"
               value={form.group}
@@ -498,7 +584,7 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
             </tr>
           </thead>
           <tbody>
-            {filteredNodes.map((n) => (
+            {pageItems.map((n) => (
               <tr key={n.id}>
                 <td>{NODE_KIND_LABEL[n.kind as NodeKind] ?? n.kind}</td>
                 <td className="mono">{n.name}</td>
@@ -528,6 +614,8 @@ export default function NodesManager({ initialNodes }: { initialNodes: NodeItem[
           </tbody>
         </table>
       )}
+
+      <PaginationControls page={page} totalPages={totalPages} onChange={setPage} />
     </section>
   );
 }
@@ -574,6 +662,11 @@ function GroupCell({
   async function commit() {
     if ((node.group ?? "") === value.trim()) {
       setEditing(false);
+      return;
+    }
+    // cluster 가 없는 노드는 그룹이 유일한 분류 키 → 비우면 어느 보기에도 안 보이므로 막는다.
+    if (value.trim().length === 0 && !node.cluster) {
+      alert("이 노드는 클러스터에 속하지 않아 그룹을 비울 수 없습니다. 그룹을 입력하세요.");
       return;
     }
     setSaving(true);
@@ -651,7 +744,10 @@ function visibleFieldsFor(kind: NodeKind): Record<
       return { ip: true, hostname: true, cluster: false, namespace: false };
     case "cluster":
       return { ip: false, hostname: false, cluster: true, namespace: false };
+    // 워크로드(Deployment/StatefulSet/DaemonSet)는 모두 cluster/namespace 로 매칭.
     case "deployment":
+    case "statefulset":
+    case "daemonset":
       return { ip: false, hostname: false, cluster: true, namespace: true };
   }
 }
@@ -664,6 +760,10 @@ function placeholderName(kind: NodeKind): string {
       return "k8s-prod (cluster 값과 동일하게)";
     case "deployment":
       return "orders (deployment 라벨 값)";
+    case "statefulset":
+      return "db (statefulset 라벨 값)";
+    case "daemonset":
+      return "node-exporter (daemonset 라벨 값)";
   }
 }
 

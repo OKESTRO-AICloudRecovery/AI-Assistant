@@ -21,14 +21,18 @@ export type DiscoveredHost = {
   roles: string[];      // "control-plane" / "worker"
 };
 
-export type DiscoveredDeployment = {
+// Deployment / StatefulSet / DaemonSet — 모두 Pod 를 관리하는 워크로드 컨트롤러로 같은 계층.
+export type WorkloadKind = "deployment" | "statefulset" | "daemonset";
+
+export type DiscoveredWorkload = {
+  kind: WorkloadKind;
   name: string;
   namespace: string;
 };
 
 export type DiscoverResult = {
   hosts: DiscoveredHost[];
-  deployments: DiscoveredDeployment[];
+  workloads: DiscoveredWorkload[];
 };
 
 // 사용자가 kubeconfig 의 certificate-authority-data 를 그대로 (base64) 붙여넣은 경우도 받아준다.
@@ -48,7 +52,8 @@ type K8sNodeItem = {
   metadata: { name: string; labels?: Record<string, string> };
   status?: { addresses?: { type: string; address: string }[] };
 };
-type K8sDeploymentItem = {
+// Deployment / StatefulSet / DaemonSet 모두 metadata 모양이 같아 하나의 타입으로 본다.
+type K8sWorkloadItem = {
   metadata: { name: string; namespace: string };
 };
 type K8sList<T> = { items: T[] };
@@ -141,10 +146,100 @@ function pickRoles(labels?: Record<string, string>): string[] {
   return ["worker"];
 }
 
+// ── Pod 라이브 조회 (저장하지 않음) ──────────────────────────────
+// 노드를 클릭했을 때 그 노드(spec.nodeName)에 떠 있는 Pod 만 가볍게 가져온다.
+// resourceVersion=0 → etcd 대신 apiserver watch 캐시에서 응답해 부하가 적다 (약간 stale 허용).
+
+export type PodInfo = {
+  name: string;
+  namespace: string;
+  phase: string; // Running / Pending / Succeeded / Failed / Unknown
+  ready: string; // "2/2"
+  restarts: number;
+  podIP: string | null;
+  // 이 Pod 를 띄운 컨트롤러 — "Deployment/web", "StatefulSet/db", "DaemonSet/node-exporter" 등.
+  owner: string | null;
+  startedAt: string | null;
+};
+
+type K8sPodItem = {
+  metadata: {
+    name: string;
+    namespace: string;
+    ownerReferences?: { kind: string; name: string }[];
+  };
+  status?: {
+    phase?: string;
+    podIP?: string;
+    startTime?: string;
+    containerStatuses?: { ready: boolean; restartCount: number }[];
+  };
+};
+
+// ownerReferences 로 "누가 이 Pod 를 띄웠나" 를 사람이 읽기 쉬운 문자열로.
+// ReplicaSet 은 Deployment 가 만든 중간 객체라 한 단계 더 올려 Deployment 로 환원한다
+// (rs 이름 "web-7d9f8b9c4" → "Deployment/web"). StatefulSet/DaemonSet 은 그대로 노출.
+function podOwner(refs?: { kind: string; name: string }[]): string | null {
+  if (!refs || refs.length === 0) return null;
+  const r = refs[0];
+  if (r.kind === "ReplicaSet") {
+    const m = r.name.match(/^(.+)-[a-z0-9]+$/);
+    return `Deployment/${m ? m[1] : r.name}`;
+  }
+  return `${r.kind}/${r.name}`;
+}
+
+function toPodInfo(p: K8sPodItem): PodInfo {
+  const cs = p.status?.containerStatuses ?? [];
+  const readyCount = cs.filter((c) => c.ready).length;
+  const restarts = cs.reduce((acc, c) => acc + (c.restartCount ?? 0), 0);
+  return {
+    name: p.metadata.name,
+    namespace: p.metadata.namespace,
+    phase: p.status?.phase ?? "Unknown",
+    ready: `${readyCount}/${cs.length}`,
+    restarts,
+    podIP: p.status?.podIP ?? null,
+    owner: podOwner(p.metadata.ownerReferences),
+    startedAt: p.status?.startTime ?? null,
+  };
+}
+
+export async function listPodsOnNode(
+  cfg: K8sConfig,
+  nodeName: string,
+): Promise<PodInfo[]> {
+  const path =
+    `/api/v1/pods?fieldSelector=spec.nodeName=${encodeURIComponent(nodeName)}` +
+    `&resourceVersion=0`;
+  const list = await k8sGet<K8sList<K8sPodItem>>(cfg, path);
+  return list.items
+    .map(toPodInfo)
+    .sort((a, b) =>
+      a.namespace === b.namespace
+        ? a.name.localeCompare(b.name)
+        : a.namespace.localeCompare(b.namespace),
+    );
+}
+
+// StatefulSet/DaemonSet 은 기존 SA 가 권한(statefulsets/daemonsets)을 아직 안 가졌을 수 있다.
+// 그 경우 403 으로 전체 discover 가 깨지지 않도록 soft-fail 해 빈 목록으로 둔다
+// (권한을 추가하면 다음 호출부터 자동으로 보인다). nodes/deployments 는 기존대로 strict.
+async function k8sGetSoft<T>(cfg: K8sConfig, path: string, empty: T): Promise<T> {
+  try {
+    return await k8sGet<T>(cfg, path);
+  } catch {
+    return empty;
+  }
+}
+
 export async function discover(cfg: K8sConfig): Promise<DiscoverResult> {
-  const [nodes, deps] = await Promise.all([
+  const empty: K8sList<K8sWorkloadItem> = { items: [] };
+  const [nodes, deps, sts, ds] = await Promise.all([
     k8sGet<K8sList<K8sNodeItem>>(cfg, "/api/v1/nodes"),
-    k8sGet<K8sList<K8sDeploymentItem>>(cfg, "/apis/apps/v1/deployments"),
+    k8sGet<K8sList<K8sWorkloadItem>>(cfg, "/apis/apps/v1/deployments"),
+    k8sGetSoft<K8sList<K8sWorkloadItem>>(cfg, "/apis/apps/v1/statefulsets", empty),
+    k8sGetSoft<K8sList<K8sWorkloadItem>>(cfg, "/apis/apps/v1/daemonsets", empty),
   ]);
   const hosts: DiscoveredHost[] = nodes.items.map((n) => ({
     name: n.metadata.name,
@@ -152,9 +247,19 @@ export async function discover(cfg: K8sConfig): Promise<DiscoverResult> {
     ip: pickHostIp(n.status?.addresses),
     roles: pickRoles(n.metadata.labels),
   }));
-  const deployments: DiscoveredDeployment[] = deps.items.map((d) => ({
-    name: d.metadata.name,
-    namespace: d.metadata.namespace,
-  }));
-  return { hosts, deployments };
+  const toWorkloads = (
+    list: K8sList<K8sWorkloadItem>,
+    kind: WorkloadKind,
+  ): DiscoveredWorkload[] =>
+    list.items.map((d) => ({
+      kind,
+      name: d.metadata.name,
+      namespace: d.metadata.namespace,
+    }));
+  const workloads: DiscoveredWorkload[] = [
+    ...toWorkloads(deps, "deployment"),
+    ...toWorkloads(sts, "statefulset"),
+    ...toWorkloads(ds, "daemonset"),
+  ];
+  return { hosts, workloads };
 }
