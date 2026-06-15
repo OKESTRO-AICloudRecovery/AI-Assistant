@@ -1,0 +1,66 @@
+# Kubernetes MCP용 "읽기 전용" 권한 (대상 클러스터의 마스터 노드에서 apply)
+#
+#   sudo kubectl apply -f mcp-readonly-rbac.yaml
+#
+# 조치(exec/write)는 SAM이 SSH로 수행하므로 MCP에는 get/list 권한만 부여한다.
+# 생성 후 deploy/make-kubeconfig.sh 로 이 ServiceAccount 토큰 기반 kubeconfig를 만든다.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-reader
+  namespace: mcp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-readonly
+rules:
+  # 코어 API 그룹 (nodes는 클러스터 스코프 → 빌트인 'view'에는 없음. 그래서 직접 포함)
+  - apiGroups: [""]
+    resources:
+      - pods
+      - pods/log
+      - nodes
+      - events
+      - services
+      - namespaces
+      - persistentvolumeclaims
+      - endpoints
+    verbs: ["get", "list"]
+  # 워크로드 (describe_resource가 deploy/sts/ds 등을 받을 수 있음)
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - statefulsets
+      - daemonsets
+      - replicasets
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-readonly-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-readonly
+subjects:
+  - kind: ServiceAccount
+    name: mcp-reader
+    namespace: mcp
+---
+# k8s 1.24+ 는 SA 토큰을 자동 생성하지 않으므로, 장기 토큰 Secret을 명시적으로 만든다.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-reader-token
+  namespace: mcp
+  annotations:
+    kubernetes.io/service-account.name: mcp-reader
+type: kubernetes.io/service-account-token
