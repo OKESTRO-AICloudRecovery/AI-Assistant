@@ -1,0 +1,6 @@
+# MCP 서버 Python 의존성
+# 멀티테넌트(WMS DB 직접 접근 + 복호화) 때문에 처음으로 외부 패키지가 필요해졌다.
+#   - cryptography : WMS crypto.ts 와 호환되는 AES-256-GCM 복호화
+#   - psycopg      : WMS PostgreSQL(nodes 테이블) 직접 조회 (binary 휠 포함)
+cryptography>=42,<46
+psycopg[binary]>=3.1,<4
