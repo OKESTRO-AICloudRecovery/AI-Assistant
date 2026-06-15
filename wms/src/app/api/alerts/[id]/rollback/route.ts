@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { extractCleanRollback } from "@/lib/rollback";
+import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
 
 // 사용자가 done/resolved 알람의 한 plan log 에 대해 "롤백" 버튼을 누르면 호출되는 엔드포인트.
 // 실제 롤백 명령 실행은 SRM(외부 서비스)이 담당 — 여기서는 그 서비스로 POST 전달만 한다.
@@ -50,9 +51,13 @@ export async function POST(
 
   const alert = await prisma.alert.findUnique({
     where: { id: alertId },
-    select: { id: true, status: true },
+    select: { id: true, status: true, instance: true, labels: true, ownerId: true },
   });
   if (!alert) {
+    return NextResponse.json({ error: "alert_not_found" }, { status: 404 });
+  }
+  // 남의 계정 소유 알람은 직접 호출로도 건드릴 수 없게 막는다 (표시 정책과 동일).
+  if (!(await isAlertVisibleToOwner(alert, session.userId))) {
     return NextResponse.json({ error: "alert_not_found" }, { status: 404 });
   }
   if (alert.status !== "done" && alert.status !== "resolved") {

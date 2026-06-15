@@ -65,12 +65,13 @@ export async function getDashboardStats(ownerId?: string): Promise<DashboardStat
       createdAt: true,
       instance: true,
       labels: true,
+      ownerId: true,
     },
   });
 
   const all = ownerId
     ? await filterAlertsForOwner(
-        rawAll.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+        rawAll.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
         ownerId,
       ).then((set) => rawAll.filter((a) => set.has(a.id)))
     : rawAll;
@@ -148,11 +149,11 @@ export type CategoryFullRow = {
 
 export async function getAllCategories(ownerId?: string): Promise<CategoryFullRow[]> {
   const rawAll = await prisma.alert.findMany({
-    select: { id: true, name: true, status: true, instance: true, labels: true },
+    select: { id: true, name: true, status: true, instance: true, labels: true, ownerId: true },
   });
   const all = ownerId
     ? await filterAlertsForOwner(
-        rawAll.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+        rawAll.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
         ownerId,
       ).then((set) => rawAll.filter((a) => set.has(a.id)))
     : rawAll;
@@ -187,12 +188,12 @@ export type MonthlyDailyGroup = {
 
 export async function getMonthlyTrend(ownerId?: string): Promise<MonthlyDailyGroup[]> {
   const rawRows = await prisma.alert.findMany({
-    select: { id: true, createdAt: true, instance: true, labels: true },
+    select: { id: true, createdAt: true, instance: true, labels: true, ownerId: true },
     orderBy: { createdAt: "asc" },
   });
   const rows = ownerId
     ? await filterAlertsForOwner(
-        rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+        rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
         ownerId,
       ).then((set) => rawRows.filter((a) => set.has(a.id)))
     : rawRows;

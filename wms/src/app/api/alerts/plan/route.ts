@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireIngestBearer } from "@/lib/ingestAuth";
+import { resolveOwnerId } from "@/lib/ingestOwner";
 
 function toIntId(v: unknown): number | null {
   if (v === undefined || v === null || v === "") return null;
@@ -78,19 +79,24 @@ export async function POST(req: NextRequest) {
 
     const incomingAlertId = toIntId(alertData?.id);
 
+    // 소유 계정 — 알람 external_labels 의 account(고객사 WMS User.id)로 정한다. 없거나 미존재면 null.
+    const ownerId = await resolveOwnerId(alertData?.labels);
+
     // alert.id 가 정수면 그 alert 에 AlertLog 만 append. null/없으면 새 alert 생성.
     // body.feedback 은 무시한다 — 거절 피드백은 거절 시 action route 가 직전 plan log 에
     // 직접 채우는 값이고, n8n 이 다음 plan 요청에 같이 echo 해도 새 log 에 따라가서는 안 된다.
     //
     // n8n 워크플로가 alert.id 를 채우지 않고 보낼 수도 있으므로 fingerprint 로 fallback:
-    // 같은 fingerprint 의 active(unseen/regenerating/in_progress) alert 가 있으면 그쪽에 append.
-    // resolved/done 된 row 는 history 로 보고 제외 → 같은 알람이 재발한 경우엔 새 alert 가 만들어진다.
+    // 같은 fingerprint 의 active(unseen/regenerating/in_progress/done) alert 가 있으면 그쪽에 append.
+    // resolved 만 history 로 보고 제외 → 같은 알람이 resolved 후 재발한 경우에만 새 alert 가 만들어진다.
+    // done 은 "조치 완료, 해제 신호 대기"라 종결이 아니므로, 그 상태에서 재-firing 이 와도
+    // 새 row 를 만들지 않고 기존 row 에 append 한다(아래 update 에서 status 가 unseen 으로 reset).
     let targetAlertId: number | null = incomingAlertId;
     if (targetAlertId === null && fingerprint) {
       const activeByFp = await prisma.alert.findFirst({
         where: {
           fingerprint,
-          status: { notIn: ["resolved", "done"] },
+          status: { not: "resolved" },
         },
         select: { id: true },
         orderBy: { createdAt: "desc" },
@@ -132,6 +138,9 @@ export async function POST(req: NextRequest) {
             status: "unseen",
             ...(alertSummary ? { alertSummary } : {}),
             ...(fingerprint ? { fingerprint } : {}),
+            // 같은 fingerprint = 같은 소스 = 같은 account. account 라벨이 도착했다면 ownerId 를 채운다
+            // (과거 미태그 알람의 backfill 겸 동일 값 재확정).
+            ...(ownerId ? { ownerId } : {}),
           },
         });
         return created;
@@ -159,6 +168,7 @@ export async function POST(req: NextRequest) {
           annotations: JSON.stringify(alertData.annotations || {}),
           alertSummary,
           fingerprint,
+          ownerId,
           status: "unseen",
         },
       });
@@ -172,7 +182,7 @@ export async function POST(req: NextRequest) {
         const active = await prisma.alert.findFirst({
           where: {
             fingerprint,
-            status: { notIn: ["resolved", "done"] },
+            status: { not: "resolved" },
           },
           select: { id: true },
           orderBy: { createdAt: "desc" },

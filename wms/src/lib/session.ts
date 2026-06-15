@@ -86,18 +86,22 @@ function verifyAuthToken(token: string): Session {
   };
 }
 
-async function getBearerToken(): Promise<string | null> {
+async function getRequestToken(): Promise<string | null> {
   const h = await headers();
+  // 클라이언트 fetch/RSC 요청은 Authorization 헤더로 토큰을 싣는다.
   const auth = h.get("authorization") ?? "";
   const [scheme, token] = auth.split(" ");
-  if (scheme.toLowerCase() !== "bearer" || !token) return null;
-  return token.trim();
+  if (scheme.toLowerCase() === "bearer" && token) return token.trim();
+  // 하드 로드(새로고침)는 Authorization 헤더가 없으므로 쿠키에서 읽는다.
+  const cookie = h.get("cookie") ?? "";
+  const m = cookie.match(/(?:^|;\s*)wms_auth_token=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
 }
 
 export async function getSession(): Promise<Session> {
-  const headerToken = await getBearerToken();
-  if (!headerToken) return null;
-  return verifyAuthToken(headerToken);
+  const token = await getRequestToken();
+  if (!token) return null;
+  return verifyAuthToken(token);
 }
 
 export async function setSession(userId: string, userName: string) {

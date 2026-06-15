@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { verifyUserPassword } from "@/lib/password";
 
 // 단건 부분 수정. 현재는 그룹 이름만 받는다.
 // body: { group?: string | null }  — null/빈 문자열이면 그룹을 비운다 ("(그룹 설정 안함)").
+//   단, cluster 가 없는 노드는 그룹을 비우면 어느 보기에도 안 보이므로 비우기를 거부한다.
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -48,10 +50,16 @@ export async function PATCH(
   // 본인 노드인지 확인 후 업데이트.
   const target = await prisma.node.findFirst({
     where: { id: n, ownerId: session.userId },
-    select: { id: true },
+    select: { id: true, cluster: true },
   });
   if (!target) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
+  }
+  // cluster 가 없는 노드는 그룹이 유일한 분류 키 → 그룹을 비우면 클러스터별/그룹별 어느
+  // 보기에도 나타나지 않으므로 비우는 것을 막는다. (cluster 소속 노드는 클러스터별 보기에
+  // 남으므로 그룹 비우기를 허용한다.)
+  if (groupValue === null && !target.cluster) {
+    return NextResponse.json({ error: "group_required_no_cluster" }, { status: 400 });
   }
   const updated = await prisma.node.update({
     where: { id: n },
@@ -62,7 +70,7 @@ export async function PATCH(
 
 // 단건 삭제. 관리 페이지의 "삭제" 버튼에서 호출.
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const session = await getSession();
@@ -72,6 +80,17 @@ export async function DELETE(
   const n = Number(id);
   if (!Number.isInteger(n) || n <= 0) {
     return NextResponse.json({ error: "invalid_id" }, { status: 400 });
+  }
+
+  // 삭제 전 계정 비밀번호 재확인. body 가 없거나 비밀번호가 틀리면 거부.
+  let password: unknown;
+  try {
+    password = (await req.json())?.password;
+  } catch {
+    password = undefined;
+  }
+  if (!(await verifyUserPassword(session.userId, password))) {
+    return NextResponse.json({ error: "invalid_password" }, { status: 401 });
   }
 
   // 본인이 등록한 노드만 삭제할 수 있도록 ownerId 도 함께 매칭.

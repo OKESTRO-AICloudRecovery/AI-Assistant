@@ -13,12 +13,17 @@ datasource db {
 }
 
 model User {
+  // id 는 ULID(26자) — 모든 FK(Node/Alert.ownerId)·세션·알람 external_labels 의 account 값으로 쓰는
+  // 정식 식별자. 사람이 입력하는 로그인 아이디는 loginId 로 분리한다.
   id        String   @id @db.VarChar(50)
+  // 로그인 폼에서 입력하는 사람이 읽는 아이디 (예: "admin"). 로그인 시 이 값으로 조회한다.
+  loginId   String   @unique @map("login_id") @db.VarChar(50)
   password  String
   name      String   @db.VarChar(100)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   nodes     Node[]
+  alerts    Alert[]
 
   @@map("users")
 }
@@ -40,8 +45,10 @@ model Alert {
   alertSummary String?    @map("alert_summary")
   // Alertmanager fingerprint — 같은 라벨 셋의 firing/resolved 이벤트를 매칭하는 키.
   // 한 incident 내에서는 동일하게 유지되며, resolved 된 뒤 같은 장애가 재발하면 새 row 가 생긴다 (→ 같은 fingerprint 의 row 가 history 로 남는다).
-  // "active(unseen/regenerating/in_progress) 상태에서 같은 fingerprint 는 하나뿐" 제약은 partial unique index 로 강제한다
-  // (alerts_fingerprint_active_unique — migration 20260601* 참조). Prisma 가 partial unique 를 표현하지 못하므로 컬럼 단위 @unique 는 두지 않는다.
+  // "active 상태에서 같은 fingerprint 는 하나뿐" 제약은 partial unique index 로 강제한다.
+  // 여기서 active = resolved 를 제외한 전부(unseen/regenerating/in_progress/done) — done 은 "조치 완료, 해제 신호 대기"라
+  // 종결이 아니므로 active 에 포함된다(=그 구간 재-firing 은 새 row 가 아니라 기존 row 에 append).
+  // (alerts_fingerprint_active_unique — migration 20260601*/20260615* 참조). Prisma 가 partial unique 를 표현하지 못하므로 컬럼 단위 @unique 는 두지 않는다.
   fingerprint  String?
   // unseen / regenerating / in_progress / done / resolved
   status       String     @default("unseen")
@@ -50,6 +57,10 @@ model Alert {
   //   auto   : 직전 status 가 unseen / regenerating / in_progress — 알람이 알아서 해소
   // 아직 resolved 가 아니거나 마이그레이션 이전의 과거 row 는 NULL.
   resolutionType String?  @map("resolution_type")
+  // 이 알람을 소유한 고객사 계정(User.id = ULID). 인입 시 알람 external_labels 의 account 값으로 채운다.
+  // 알람에 account 라벨이 없거나 매칭되는 계정이 없으면 NULL — 이런 알람은 노드 매칭으로만 표시된다(호환).
+  ownerId      String?    @map("owner_id") @db.VarChar(50)
+  owner        User?      @relation(fields: [ownerId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   logs         AlertLog[]
@@ -57,6 +68,7 @@ model Alert {
   @@index([status])
   @@index([createdAt])
   @@index([fingerprint])
+  @@index([ownerId])
   @@map("alerts")
 }
 

@@ -1,0 +1,32 @@
+# 호스트 로컬 Docker 레지스트리 (registry:2)
+#
+# 앱(docker-compose.yml)과 분리한 이유:
+#   이미지를 push 하려면 레지스트리가 "먼저" 떠 있어야 하기 때문(닭-달걀).
+#   이 파일은 호스트(amd)에서 한 번만 기동해 두고, 그 뒤에 로컬 Mac 에서 push,
+#   다시 호스트에서 docker compose up 으로 앱을 띄운다.
+#
+# 기동:
+#   docker compose -f registry-compose.yml up -d
+#
+# push 된 이미지는 registry_data 볼륨에 보존되어 재시작에도 유지된다.
+# 저장된 이미지 확인:
+#   curl -s http://localhost:5000/v2/_catalog
+#   curl -s http://localhost:5000/v2/mcp-server/tags/list
+
+name: registry
+
+services:
+  registry:
+    image: registry:2
+    container_name: registry
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      # 삭제 API 허용(태그 정리 시 유용). 불필요하면 주석 처리.
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    volumes:
+      - registry_data:/var/lib/registry
+
+volumes:
+  registry_data:

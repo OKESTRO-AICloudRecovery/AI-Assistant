@@ -2,10 +2,19 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { setAuthCookie } from "../authCookie";
 
 const STORAGE_KEY = "wms_auth_token";
 
 type LoginError = "required" | "invalid" | null;
+
+// next 파라미터는 외부 URL 로의 오픈 리다이렉트를 막기 위해 "내부 절대경로" 만 허용한다.
+function safeNext(v: string | null): string | null {
+  if (!v) return null;
+  // "/path" 형태만 허용. "//host" (protocol-relative) 나 절대 URL 은 거부.
+  if (!v.startsWith("/") || v.startsWith("//")) return null;
+  return v;
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -16,8 +25,15 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.localStorage.getItem(STORAGE_KEY)) {
-      router.replace("/");
+    const existing = window.localStorage.getItem(STORAGE_KEY);
+    if (existing) {
+      // 기존 사용자(쿠키 도입 전 로그인) 마이그레이션 — 쿠키가 없을 수 있으니 다시 심어
+      // 다음 하드 로드부터 proxy 를 바로 통과하게 한다.
+      setAuthCookie(existing);
+      // 새로고침으로 proxy 가 여기로 보낸 경우: 토큰이 있으니 원래 페이지(next)로 되돌린다.
+      // 클라이언트 네비게이션(router.replace)이라 patch 된 fetch 가 토큰 헤더를 실어 proxy 를 통과한다.
+      const next = safeNext(new URLSearchParams(window.location.search).get("next"));
+      router.replace(next ?? "/");
     }
   }, [router]);
 
@@ -57,6 +73,8 @@ export default function LoginPage() {
     }
 
     window.localStorage.setItem(STORAGE_KEY, data.token);
+    // 새로고침(하드 로드) 시 proxy/getSession 이 헤더 없이도 인증하도록 쿠키에도 둔다.
+    setAuthCookie(data.token);
     window.location.replace("/");
   }
 

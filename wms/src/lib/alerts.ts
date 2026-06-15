@@ -32,7 +32,7 @@ export async function listAlertsByStatus(ownerId?: string): Promise<AlertsByStat
   // 사용자별 필터 — 노드 owner 기준 매칭. ownerId 가 없으면 전체.
   const visibleRows = ownerId
     ? await filterAlertsForOwner(
-        rows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+        rows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
         ownerId,
       ).then((ids) => rows.filter((a) => ids.has(a.id)))
     : rows;

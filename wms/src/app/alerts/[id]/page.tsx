@@ -73,7 +73,7 @@ export default async function AlertShow({
   // 다른 사용자 노드에만 매칭된 알람은 볼 수 없게 막는다.
   // 노드 매칭이 전혀 없는 알람은 안전망으로 모두에게 허용 (alertVisibility 의 정책과 동일).
   const visible = await isAlertVisibleToOwner(
-    { id: alert.id, instance: alert.instance, labels: alert.labels },
+    { id: alert.id, instance: alert.instance, labels: alert.labels, ownerId: alert.ownerId },
     session.userId,
   );
   if (!visible) notFound();

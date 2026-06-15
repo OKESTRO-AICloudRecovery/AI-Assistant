@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import type { NodeKind } from "@/lib/nodes";
+import { isWorkloadKind, type NodeKind, type WorkloadKind } from "@/lib/nodes";
+import { withStoredConn, SYNC_SOURCE_META } from "@/lib/clusterConn";
 
 // POST /api/nodes/import
 // body: {
@@ -36,16 +37,48 @@ export async function POST(req: NextRequest) {
   const group = trim(b.group) || null;
   const includeCluster = b.includeCluster !== false; // 기본 true
 
+  // 접속정보 저장(암호화) — 홈에서 "다시 불러오기" 를 쓰려면 필요. saveConn 이 true 이고
+  // conn(apiUrl/token) 이 함께 오면 cluster 노드 metadata 에 암호화해 보관한다.
+  const saveConn = b.saveConn === true;
+  const connRaw = (b.conn ?? null) as RawConn | null;
+  const conn =
+    saveConn && connRaw && trim(connRaw.apiUrl) && trim(connRaw.token)
+      ? {
+          apiUrl: trim(connRaw.apiUrl),
+          token: trim(connRaw.token),
+          ca: trim(connRaw.ca) || undefined,
+          insecure: connRaw.insecure === true,
+          // 고객사별 Prometheus/Loki (선택) — url 이 있을 때만 저장된다.
+          prometheus: trim(connRaw.prometheus?.url)
+            ? {
+                url: trim(connRaw.prometheus?.url),
+                username: trim(connRaw.prometheus?.username) || undefined,
+                password: trim(connRaw.prometheus?.password) || undefined,
+              }
+            : undefined,
+          loki: trim(connRaw.loki?.url)
+            ? {
+                url: trim(connRaw.loki?.url),
+                orgId: trim(connRaw.loki?.orgId) || undefined,
+                username: trim(connRaw.loki?.username) || undefined,
+                password: trim(connRaw.loki?.password) || undefined,
+              }
+            : undefined,
+        }
+      : null;
+
   const hosts = Array.isArray(b.hosts) ? (b.hosts as RawHost[]) : [];
-  const deployments = Array.isArray(b.deployments)
-    ? (b.deployments as RawDep[])
+  const workloads = Array.isArray(b.workloads)
+    ? (b.workloads as RawWorkload[])
     : [];
 
   const created: { kind: NodeKind; name: string }[] = [];
   const skipped: { kind: NodeKind; name: string; reason: string }[] = [];
 
   // (1) cluster 노드
-  if (includeCluster) {
+  // includeCluster 가 false 라도 접속정보를 저장하려면 cluster 노드가 있어야 하므로,
+  // conn 이 주어지면 cluster 노드는 보장한다.
+  if (includeCluster || conn) {
     const exists = await prisma.node.findFirst({
       where: {
         kind: "cluster",
@@ -55,6 +88,13 @@ export async function POST(req: NextRequest) {
       },
     });
     if (exists) {
+      // 이미 있으면 새로 만들진 않되, 접속정보가 오면 metadata 만 갱신한다 (재저장 허용).
+      if (conn) {
+        await prisma.node.update({
+          where: { id: exists.id },
+          data: { metadata: withStoredConn(conn, exists.metadata) },
+        });
+      }
       skipped.push({ kind: "cluster", name: clusterName, reason: "exists" });
     } else {
       await prisma.node.create({
@@ -64,6 +104,7 @@ export async function POST(req: NextRequest) {
           group,
           cluster: clusterName,
           ownerId: session.userId,
+          metadata: conn ? withStoredConn(conn, null) : null,
         },
       });
       created.push({ kind: "cluster", name: clusterName });
@@ -97,19 +138,22 @@ export async function POST(req: NextRequest) {
         hostname: trim(h.hostname) || name,
         cluster: clusterName,
         ownerId: session.userId,
+        metadata: SYNC_SOURCE_META,
       },
     });
     created.push({ kind: "host", name });
   }
 
-  // (3) deployment 노드
-  for (const d of deployments) {
-    const name = trim(d.name);
-    const namespace = trim(d.namespace);
+  // (3) 워크로드 노드 (Deployment / StatefulSet / DaemonSet)
+  for (const w of workloads) {
+    const name = trim(w.name);
+    const namespace = trim(w.namespace);
+    // kind 가 알 수 없는 값이면 deployment 로 안전하게 떨어뜨린다 (구버전 클라이언트 호환).
+    const kind: WorkloadKind = isWorkloadKind(trim(w.kind)) ? (trim(w.kind) as WorkloadKind) : "deployment";
     if (!name) continue;
     const exists = await prisma.node.findFirst({
       where: {
-        kind: "deployment",
+        kind,
         name,
         cluster: clusterName,
         namespace: namespace || null,
@@ -117,20 +161,21 @@ export async function POST(req: NextRequest) {
       },
     });
     if (exists) {
-      skipped.push({ kind: "deployment", name, reason: "exists" });
+      skipped.push({ kind, name, reason: "exists" });
       continue;
     }
     await prisma.node.create({
       data: {
-        kind: "deployment",
+        kind,
         name,
         group,
         cluster: clusterName,
         namespace: namespace || null,
         ownerId: session.userId,
+        metadata: SYNC_SOURCE_META,
       },
     });
-    created.push({ kind: "deployment", name });
+    created.push({ kind, name });
   }
 
   return NextResponse.json({
@@ -142,7 +187,15 @@ export async function POST(req: NextRequest) {
 }
 
 type RawHost = { name?: unknown; ip?: unknown; hostname?: unknown };
-type RawDep = { name?: unknown; namespace?: unknown };
+type RawWorkload = { kind?: unknown; name?: unknown; namespace?: unknown };
+type RawConn = {
+  apiUrl?: unknown;
+  token?: unknown;
+  ca?: unknown;
+  insecure?: unknown;
+  prometheus?: { url?: unknown; username?: unknown; password?: unknown };
+  loki?: { url?: unknown; orgId?: unknown; username?: unknown; password?: unknown };
+};
 
 function trim(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";

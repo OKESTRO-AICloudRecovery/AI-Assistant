@@ -43,12 +43,17 @@ export async function POST(req: NextRequest) {
   if (!name) {
     return NextResponse.json({ error: "name_required" }, { status: 400 });
   }
+  // 수동 등록 노드는 그룹별 보기로 묶이므로 그룹을 필수로 받는다.
+  const group = trimOrUndefined(b.group);
+  if (!group) {
+    return NextResponse.json({ error: "group_required" }, { status: 400 });
+  }
 
   const created = await prisma.node.create({
     data: {
       kind: kind as NodeKind,
       name,
-      group: trimOrUndefined(b.group) ?? null,
+      group,
       ip: trimOrUndefined(b.ip) ?? null,
       hostname: trimOrUndefined(b.hostname) ?? null,
       cluster: trimOrUndefined(b.cluster) ?? null,

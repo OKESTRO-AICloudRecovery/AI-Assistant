@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { ulid } from "ulid";
 
 const prisma = new PrismaClient();
 
@@ -9,21 +10,26 @@ async function main() {
   await prisma.node.deleteMany();
   await prisma.user.deleteMany();
 
-  // 사용자 — 원본 로그인 화면이 id/password 기반 (Hash::check)
+  // 사용자 — id 는 ULID(정식 식별자), loginId 가 로그인 폼에서 입력하는 사람이 읽는 아이디.
+  // admin 의 ULID 는 데모 노드 ownerId 연결과 external_labels 가이드 확인에 쓰이므로 변수로 잡아둔다.
+  const adminId = ulid();
   await prisma.user.createMany({
     data: [
       {
-        id: "admin",
+        id: adminId,
+        loginId: "admin",
         password: await bcrypt.hash("admin", 10),
         name: "관리자",
       },
       {
-        id: "ops01",
+        id: ulid(),
+        loginId: "ops01",
         password: await bcrypt.hash("ops01", 10),
         name: "운영자 1",
       },
     ],
   });
+  console.log("Seed users: admin.id =", adminId);
 
   // 사용자 스크린샷의 [103] DiskAlmostFull 알람 그대로 재현
   // (id 시퀀스를 맞추려고 일부러 102개의 더미를 미리 채우진 않고,
@@ -189,7 +195,7 @@ async function main() {
   // 페이지를 열자마자 색이 칠해진 노드를 볼 수 있게 한다. 운영에서는 /nodes 페이지로 직접 등록 가능.
   // 총 100개: host 50 (Prod/Stage/Edge/DB), cluster 5, deployment 20 (3개 네임스페이스), pod 25 (3개 네임스페이스).
   // 데모 노드는 모두 admin 계정 소유 — 다른 계정으로 로그인하면 자기 노드 그리드는 비어 있다.
-  const nodeData = buildSeedNodes().map((n) => ({ ...n, ownerId: "admin" }));
+  const nodeData = buildSeedNodes().map((n) => ({ ...n, ownerId: adminId }));
   await prisma.node.createMany({ data: nodeData });
 
   const counts = {

@@ -1,0 +1,184 @@
+# 전체 스택 통합 Docker Compose 정의
+#
+#   db(PostgreSQL) + wms(Next.js) + sam + MCP 3종(prometheus/loki/k8s)
+#
+# 포트 맵
+#   db             : 5432
+#   wms            : 3000
+#   sam            : 9100
+#   prometheus-mcp : 8081   loki-mcp : 8082   k8s-mcp : 8083
+#
+# MCP 3개 컨테이너는 같은 이미지(mcp-server:latest)를 공유하고, command 로 각자
+# 담당 서버만 실행한다. (이미지는 prometheus-mcp 의 build 블록에서 한 번만 만들어진다.)
+# 단일 backend(PROMETHEUS_URL/LOKI_URL/KUBECONFIG)를 쓰지 않고, tool 호출 시 받은
+# cluster 인자로 WMS DB(nodes)에서 고객사별 접속정보를 복호화해 사용한다.
+#
+# 실행 전 준비:
+#   1) cp .env.example .env  후 값 설정
+#      - POSTGRES_DB / POSTGRES_USER / POSTGRES_PASSWORD : db 초기화용
+#      - DATABASE_URL       : WMS·MCP 공용 PostgreSQL 접속 URL (host 는 db)
+#      - CLUSTER_SECRET_KEY : WMS 와 동일한 값 (없으면 AUTH_SECRET) — 복호화에 필수
+#   2) .env.sam : sam 전용 환경변수 (K3S_SSH_PASSWORD 등)
+#   3) MCP 이미지 빌드 (amd64):
+#        docker buildx build --platform linux/amd64 -t mcp-server:latest --load .
+#      또는 compose 가 prometheus-mcp 의 build 블록에서 자동 빌드.
+#   4) docker compose up -d
+#
+# 고객사 추가는 재배포 없이 WMS '클러스터 자동 가져오기'에서 접속정보를 저장하면 끝난다.
+
+name: wms-aam
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: db
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wms}
+      POSTGRES_USER: ${POSTGRES_USER:-wms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wms_secret_change_me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    # 호스트에서 직접 접근이 필요 없으면 ports 블록은 주석.
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wms} -d ${POSTGRES_DB:-wms}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  wms:
+    image: nkey24/keti-wms:latest
+    container_name: wms
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget -qO- http://127.0.0.1:3000/login >/dev/null 2>&1 || exit 1"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  sam:
+    image: sam:1.0.1
+    container_name: sam
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env.sam
+    ports:
+      - "9100:9100"
+    # 마스터 인증을 비밀번호(K3S_SSH_PASSWORD) 대신 키 방식으로 바꿀 때만 마운트.
+    # (현재는 비밀번호 인증이라 볼륨 불필요)
+    volumes:
+      - /home/hm/.ssh/aam_key:/run/secrets/sam_key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9100/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prometheus-mcp:
+    # 이미지는 로컬에서 buildx 로 빌드해 호스트 레지스트리에 push 해 둔 것을 pull 한다.
+    # (compose 는 더 이상 빌드하지 않는다 — build 블록 제거)
+    # 호스트에서 실행하므로 기본값은 localhost:5000. .env 의 MCP_IMAGE 로 덮어쓸 수 있다.
+    image: ${MCP_IMAGE:-localhost:5000/mcp-server:latest}
+    container_name: prometheus-mcp
+    hostname: prometheus-mcp
+    restart: unless-stopped
+    command: ["python3", "prometheus_mcp/server.py", "--http", "--port", "8081"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    env_file:
+      - .env
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  loki-mcp:
+    image: ${MCP_IMAGE:-localhost:5000/mcp-server:latest}
+    container_name: loki-mcp
+    hostname: loki-mcp
+    restart: unless-stopped
+    command: ["python3", "loki_mcp/server.py", "--http", "--port", "8082"]
+    depends_on:
+      db:
+        condition: service_healthy
+      prometheus-mcp:
+        condition: service_started
+    ports:
+      - "8082:8082"
+    env_file:
+      - .env
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8082/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  k8s-mcp:
+    image: ${MCP_IMAGE:-localhost:5000/mcp-server:latest}
+    container_name: k8s-mcp
+    hostname: k8s-mcp
+    restart: unless-stopped
+    command: ["python3", "k8s_mcp/server.py", "--http", "--port", "8083"]
+    depends_on:
+      db:
+        condition: service_healthy
+      prometheus-mcp:
+        condition: service_started
+    ports:
+      - "8083:8083"
+    env_file:
+      - .env
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pg_data:

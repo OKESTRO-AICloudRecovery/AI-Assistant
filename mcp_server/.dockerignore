@@ -1,0 +1,40 @@
+# Git
+.git
+.gitignore
+.gitattributes
+
+# 환경 파일
+.env
+.env.local
+.env.example
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Python
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.pytest_cache
+venv/
+env/
+
+# Documentation
+*.md
+README.md
+
+# 배포 파일들
+deploy/
+*.yaml
+*.yml
+
+# Node (필요없으면)
+node_modules/
+package-lock.json
+yarn.lock

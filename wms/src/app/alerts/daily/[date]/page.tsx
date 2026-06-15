@@ -2,11 +2,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { diffForHumans } from "@/lib/time";
 import { alertKoSummary } from "@/lib/summary";
-import { STATUS_COLOR, STATUS_LABEL, type AlertStatus } from "@/lib/stats";
+import { type AlertStatus } from "@/lib/stats";
 import { filterAlertsForOwner } from "@/lib/alertVisibility";
 import AutoRefresh from "../../AutoRefresh";
+import PaginatedAlertTable, { type AlertTableItem } from "../../PaginatedAlertTable";
 
 export const dynamic = "force-dynamic";
 
@@ -70,7 +70,7 @@ export default async function DailyAlertsPage({
     },
   });
   const visibleIds = await filterAlertsForOwner(
-    rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+    rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
     session.userId,
   );
   const rows = rawRows.filter((a) => visibleIds.has(a.id));
@@ -106,6 +106,19 @@ export default async function DailyAlertsPage({
     })
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
+  // 클라이언트 표 컴포넌트로 넘길 직렬화 안전 형태 (Date → ISO).
+  const tableItems: AlertTableItem[] = items.map((a) => ({
+    id: a.id,
+    name: a.name,
+    severity: a.severity,
+    instance: a.instance,
+    koSummary: a.koSummary ?? "",
+    lastActivityAt: a.lastActivityAt.toISOString(),
+    planCount: a.planCount,
+    rejectCount: a.rejectCount,
+    status: a.status,
+  }));
+
   const title = `${parsed.y}년 ${MONTH_LABEL_KO[parsed.m - 1]} ${parsed.d}일`;
 
   return (
@@ -125,81 +138,9 @@ export default async function DailyAlertsPage({
         </div>
       </header>
 
-      {items.length === 0 ? (
-        <div className="box" style={{ textAlign: "center", color: "#64748b" }}>
-          이 날 발생한 알람이 없습니다.
-        </div>
-      ) : (
-        <table className="alert-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>알람명</th>
-              <th>심각도</th>
-              <th>인스턴스</th>
-              <th>한글 요약</th>
-              <th>상태</th>
-              <th>해결 계획</th>
-              <th>마지막 활동</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((a) => (
-              <tr key={a.id}>
-                <td className="num">
-                  <Link href={`/alerts/${a.id}`}>[{a.id}]</Link>
-                </td>
-                <td>
-                  <Link href={`/alerts/${a.id}`} className="name-link">
-                    {a.name}
-                  </Link>
-                </td>
-                <td>
-                  <SeverityBadge severity={a.severity} />
-                </td>
-                <td className="mono">{a.instance}</td>
-                <td className="summary-cell">{a.koSummary}</td>
-                <td>
-                  <StatusPill status={a.status} />
-                </td>
-                <td className="num">
-                  {a.planCount}차
-                  {a.rejectCount > 0 && (
-                    <span className="reject-pill" title="거절 횟수">
-                      거절 {a.rejectCount}
-                    </span>
-                  )}
-                </td>
-                <td className="num">{diffForHumans(a.lastActivityAt)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <PaginatedAlertTable items={tableItems} variant="daily" />
 
       <AutoRefresh intervalMs={30000} />
     </div>
-  );
-}
-
-function SeverityBadge({ severity }: { severity: string }) {
-  const cls = ["critical", "warning", "info"].includes(severity)
-    ? `severity severity--${severity}`
-    : "severity";
-  return <span className={cls}>{severity}</span>;
-}
-
-function StatusPill({ status }: { status: AlertStatus }) {
-  return (
-    <span
-      className="status-pill"
-      style={{
-        background: `${STATUS_COLOR[status]}1a`,
-        color: STATUS_COLOR[status],
-        borderColor: `${STATUS_COLOR[status]}55`,
-      }}
-    >
-      {STATUS_LABEL[status]}
-    </span>
   );
 }

@@ -1,0 +1,11 @@
+# 비밀정보 — 커밋 금지
+.env
+.env.*
+!.env.example
+!.env.stack.example
+mcp-kubeconfig.yaml
+*.kubeconfig
+
+# Python
+__pycache__/
+*.pyc
