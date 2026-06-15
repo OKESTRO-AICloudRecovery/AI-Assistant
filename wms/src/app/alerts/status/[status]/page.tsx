@@ -2,7 +2,6 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
-import { diffForHumans } from "@/lib/time";
 import { alertKoSummary } from "@/lib/summary";
 import { filterAlertsForOwner } from "@/lib/alertVisibility";
 import {
@@ -11,6 +10,7 @@ import {
   type AlertStatus,
 } from "@/lib/stats";
 import AutoRefresh from "../../AutoRefresh";
+import PaginatedAlertTable, { type AlertTableItem } from "../../PaginatedAlertTable";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +55,7 @@ export default async function StatusDetail({
 
   // 본인이 등록한 노드에 매칭된 알람 + 어떤 노드에도 매칭 안 된 알람만 노출.
   const visibleIds = await filterAlertsForOwner(
-    rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels })),
+    rawRows.map((a) => ({ id: a.id, instance: a.instance, labels: a.labels, ownerId: a.ownerId })),
     session.userId,
   );
   const rows = rawRows.filter((a) => visibleIds.has(a.id));
@@ -104,6 +104,19 @@ export default async function StatusDetail({
     ? items.filter((a) => now - a.lastActivityAt.getTime() >= STALE_THRESHOLD_MS).length
     : 0;
 
+  // 클라이언트 표 컴포넌트로 넘길 직렬화 안전 형태 (Date → ISO).
+  const tableItems: AlertTableItem[] = items.map((a) => ({
+    id: a.id,
+    name: a.name,
+    severity: a.severity,
+    instance: a.instance,
+    koSummary: a.koSummary ?? "",
+    lastActivityAt: a.lastActivityAt.toISOString(),
+    planCount: a.planCount,
+    rejectCount: a.rejectCount,
+    resolutionType: (a.resolutionType as "manual" | "auto" | null) ?? null,
+  }));
+
   return (
     <div className="wms-page wms-page--wide">
       <div className="top-bar top-bar--detail">
@@ -134,89 +147,9 @@ export default async function StatusDetail({
         </div>
       )}
 
-      {items.length === 0 ? (
-        <div className="box" style={{ textAlign: "center", color: "#64748b" }}>
-          해당 상태의 알람이 없습니다.
-        </div>
-      ) : (
-        <table className="alert-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>알람명</th>
-              <th>심각도</th>
-              <th>인스턴스</th>
-              <th>한글 요약</th>
-              <th>해결 계획</th>
-              <th>마지막 활동</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((a) => {
-              const stale =
-                isDoneStatus &&
-                now - a.lastActivityAt.getTime() >= STALE_THRESHOLD_MS;
-              return (
-                <tr key={a.id} className={stale ? "alert-row--stale" : undefined}>
-                  <td className="num">
-                    <Link href={`/alerts/${a.id}`}>[{a.id}]</Link>
-                  </td>
-                  <td>
-                    <Link href={`/alerts/${a.id}`} className="name-link">
-                      {a.name}
-                    </Link>
-                    {status === "resolved" && a.resolutionType && (
-                      <span
-                        className={`resolution-pill resolution-pill--${a.resolutionType}`}
-                        title={
-                          a.resolutionType === "manual"
-                            ? "AI 해결책을 적용해 해결됨"
-                            : "별도 조치 없이 자가 회복됨"
-                        }
-                      >
-                        {a.resolutionType === "manual" ? "AI 조치" : "자가 회복"}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <SeverityBadge severity={a.severity} />
-                  </td>
-                  <td className="mono">{a.instance}</td>
-                  <td className="summary-cell">{a.koSummary}</td>
-                  <td className="num">
-                    {a.planCount}차
-                    {a.rejectCount > 0 && (
-                      <span className="reject-pill" title="거절 횟수">
-                        거절 {a.rejectCount}
-                      </span>
-                    )}
-                  </td>
-                  <td className="num">
-                    {diffForHumans(a.lastActivityAt)}
-                    {stale && (
-                      <span
-                        className="stale-pill"
-                        title="10분 경과 — 직접 점검 필요"
-                      >
-                        점검 필요
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
+      <PaginatedAlertTable items={tableItems} variant="status" status={status} />
 
       <AutoRefresh intervalMs={10000} />
     </div>
   );
-}
-
-function SeverityBadge({ severity }: { severity: string }) {
-  const cls = ["critical", "warning", "info"].includes(severity)
-    ? `severity severity--${severity}`
-    : "severity";
-  return <span className={cls}>{severity}</span>;
 }
