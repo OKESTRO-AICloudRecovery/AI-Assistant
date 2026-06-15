@@ -27,6 +27,7 @@ export default function Sidebar() {
         <NavItem href="/" label="홈" hint="노드 상태" pathname={pathname} exact />
         <NavItem href="/alerts" label="대시보드" hint="알람 통계" pathname={pathname} />
         <NavItem href="/nodes" label="노드 관리" hint="등록/삭제" pathname={pathname} />
+        <NavItem href="/guide" label="연동 가이드" hint="external_labels" pathname={pathname} />
       </nav>
       <div className="sidebar__footer">
         {userName && <div className="sidebar__user">{userName}</div>}

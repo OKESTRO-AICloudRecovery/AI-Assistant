@@ -2,32 +2,25 @@ name: wms-aam
 
 # PostgreSQL + Next.js WMS 두 서비스. 단일 VM 에 띄우는 기본 구성.
 # 실 운영에서는 .env (또는 compose override) 로 비밀번호/포트 노출 등을 조정한다.
-#
-# 기본값은 placeholder. 실제 비밀번호는 반드시 .env (또는 compose override) 로 주입한다.
-# .env 가 없으면 db 와 wms 가 동일한 placeholder 값을 받아 동작은 하되, 운영용으로 안전하지 않다.
-
-x-postgres-defaults: &postgres-defaults
-  POSTGRES_DB: ${POSTGRES_DB:-postgres}
-  POSTGRES_USER: ${POSTGRES_USER:-postgres}
-  # POSTGRES_PASSWORD 와 AUTH_SECRET 은 코드/저장소에 디폴트를 두지 않는다.
-  # 누락된 채로 compose up 을 돌리면 ${VAR:?...} 가 즉시 에러를 내며 멈춘다.
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
 
 services:
   db:
     image: postgres:16-alpine
-    container_name: wms-db
+    container_name: db
     restart: unless-stopped
     env_file:
       - .env
-    environment: *postgres-defaults
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wms}
+      POSTGRES_USER: ${POSTGRES_USER:-wms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wms_secret_change_me}
     volumes:
       - pg_data:/var/lib/postgresql/data
     # 호스트에서 직접 접근이 필요 없으면 ports 블록은 주석.
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wms} -d ${POSTGRES_DB:-wms}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -35,12 +28,6 @@ services:
 
   wms:
     image: nkey24/keti-wms:latest
-    # 로컬에서 빌드해서 시험하려면 `docker compose build wms` 가능.
-    build:
-      context: .
-      platforms:
-        - linux/amd64
-    platform: linux/amd64
     container_name: wms
     restart: unless-stopped
     depends_on:
@@ -48,17 +35,6 @@ services:
         condition: service_healthy
     env_file:
       - .env
-    # compose 안의 wms 는 호스트명 "db" 로만 postgres 에 닿는다.
-    # → .env 의 DATABASE_URL (@localhost..) 을 여기서 무조건 덮어쓴다.
-    # HOSTNAME 은 Docker 가 container_name(=wms) 으로 채우는데, Next standalone 이
-    # 그 값으로 listen 하면 외부에서 못 닿으므로 0.0.0.0 으로 강제.
-    environment:
-      # 누락 시 compose 가 즉시 에러로 멈추도록 ${VAR:?...} 사용.
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@db:5432/${POSTGRES_DB:-postgres}?schema=public
-      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set in .env (openssl rand -hex 32)}
-      SEED_ON_START: ${SEED_ON_START:-1}
-      HOSTNAME: 0.0.0.0
-      PORT: "3000"
     ports:
       - "3000:3000"
     healthcheck:
@@ -70,25 +46,23 @@ services:
       retries: 5
       start_period: 20s
 
-  aam:
-    image: sadew1112/aam:0.1.0
-    container_name: aam
+  sam:
+    image: sam:1.0.1
+    container_name: sam
     restart: unless-stopped
-    # AAM 은 VM 전용 (SSH key 경로가 Linux 기준). macOS 로컬에서는 띄우지 않도록 profile 사용.
-    #   docker compose --profile vm up -d   ← VM 에서 띄울 때만
-    profiles: ["vm"]
     depends_on:
       db:
         condition: service_healthy
     env_file:
-      - .env.aam
+      - .env.sam
     ports:
-      - "9000:9000"
-    # 배포 대상 VM (hm 계정) 의 SSH 키를 read-only 로 마운트.
+      - "9100:9100"
+    # 마스터 인증을 비밀번호(K3S_SSH_PASSWORD) 대신 키 방식으로 바꿀 때만 마운트.
+    # (현재는 비밀번호 인증이라 볼륨 불필요)
     volumes:
-      - /home/hm/.ssh/aam_key:/run/secrets/aam_key:ro
+      - /home/hm/.ssh/aam_key:/run/secrets/sam_key:ro
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:9000/api/health"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9100/api/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
