@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
 
 // n8n VerifyWebhook 으로 alert + 최신 plan 을 보내고, VerifyResultParser 가 돌려준
 // { verdict, score, short_comment, reason, ... } JSON을 그대로 클라이언트에 전달한다.
@@ -46,6 +47,10 @@ export async function POST(
       verdict: "uncertain",
       short_comment: "No plan to verify.",
     });
+  }
+  // 남의 계정 소유 알람은 직접 호출로도 검증할 수 없게 막는다 (표시 정책과 동일).
+  if (!(await isAlertVisibleToOwner(alert, session.userId))) {
+    return NextResponse.json({ error: "alert_not_found" }, { status: 404 });
   }
 
   const target =

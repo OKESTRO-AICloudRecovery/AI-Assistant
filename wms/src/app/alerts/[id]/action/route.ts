@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
+import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
 
 // 원본 AlertController@action의 동작을 그대로 옮긴다.
 // - approved/rejected 검증
@@ -49,6 +50,10 @@ export async function POST(
     include: { logs: { orderBy: { createdAt: "desc" } } },
   });
   if (!alert) {
+    return NextResponse.json({ error: "alert_not_found" }, { status: 404 });
+  }
+  // 남의 계정 소유 알람은 승인/거절할 수 없게 막는다 (표시 정책과 동일).
+  if (!(await isAlertVisibleToOwner(alert, session.userId))) {
     return NextResponse.json({ error: "alert_not_found" }, { status: 404 });
   }
 
