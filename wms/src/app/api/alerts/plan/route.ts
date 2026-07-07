@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
       alert_summary: alertSummaryRaw,
       solution_summary: solutionSummaryRaw,
       solution_type: solutionTypeRaw,
+      tool_calls: toolCallsRaw,
     } = body as {
       plan: unknown;
       alert: {
@@ -65,11 +66,14 @@ export async function POST(req: NextRequest) {
       alert_summary?: unknown;
       solution_summary?: unknown;
       solution_type?: unknown;
+      tool_calls?: unknown;
     };
 
     const alertSummary = toJsonString(alertSummaryRaw);
     const solutionSummary = toJsonString(solutionSummaryRaw);
     const solutionType = toSolutionType(solutionTypeRaw);
+    // ReAct 도구 사용 내역 — n8n 이 ReAct 경로에서만 보낸다. 없으면 null(과거 단발 경로 호환).
+    const toolCalls = toJsonString(toolCallsRaw);
     // Alertmanager fingerprint — firing 시 받은 값이 그대로 echo 되어 온다고 가정.
     // 비어 있을 수도 있으므로 nullable.
     const fingerprint =
@@ -127,6 +131,7 @@ export async function POST(req: NextRequest) {
             plan: JSON.stringify(plan),
             solutionSummary,
             solutionType,
+            toolCalls,
             isApprove: null,
           },
         });
@@ -205,6 +210,7 @@ export async function POST(req: NextRequest) {
         plan: JSON.stringify(plan),
         solutionSummary,
         solutionType,
+        toolCalls,
         isApprove: null,
       },
     });

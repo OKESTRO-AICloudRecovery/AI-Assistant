@@ -3884,3 +3884,124 @@ details.nodes-manager__guide[open] > summary::before { content: "▾"; }
   font-weight: 600;
   color: var(--wms-text);
 }
+
+/* ReAct 도구 사용 내역 — 알람 상세 모달 안에서 AI 의 MCP 도구 호출 로그를 보여준다. */
+.tool-calls__meta {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--wms-text);
+}
+.tool-calls__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  counter-reset: tool-call;
+}
+.tool-calls__item {
+  counter-increment: tool-call;
+  border: 1px solid var(--wms-border);
+  border-radius: var(--wms-radius-sm);
+  background: var(--wms-surface-muted);
+  padding: 10px 12px;
+}
+.tool-calls__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tool-calls__head::before {
+  content: counter(tool-call);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--wms-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.tool-calls__name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wms-text);
+}
+.tool-calls__server {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--wms-accent-hover);
+  background: var(--wms-accent-soft);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.tool-calls__field {
+  margin-top: 6px;
+}
+.tool-calls__label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--wms-text-muted);
+}
+.tool-calls__field pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+}
+
+/* 도구 결과 접기/펼치기 토글 (ToolResult) */
+.tool-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.tool-result__toggle {
+  appearance: none;
+  border: 1px solid var(--wms-border-strong);
+  background: var(--wms-surface);
+  color: var(--wms-accent-hover);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--wms-radius-sm);
+  cursor: pointer;
+}
+.tool-result__toggle:hover {
+  background: var(--wms-accent-soft);
+  border-color: var(--wms-accent);
+}
+
+/* AI 추론(선택 이유 / 결과 해석) 산문 블록 */
+.tool-result__prose {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--wms-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 도구 사용 내역 — 최종 결론 블록 */
+.tool-calls__conclusion {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--wms-accent);
+  border-radius: var(--wms-radius-sm);
+  background: var(--wms-accent-soft);
+}
+.tool-calls__conclusion .tool-result__prose {
+  margin-top: 4px;
+}

@@ -17,6 +17,7 @@ import PlanModalButton from "./PlanModalButton";
 import RawDataButton from "./RawDataButton";
 import PlanActionButtons, { type ApprovalState } from "./PlanActionButtons";
 import RollbackButton from "./RollbackButton";
+import ToolResult from "./ToolResult";
 import { extractCleanRollback } from "@/lib/rollback";
 
 export const dynamic = "force-dynamic";
@@ -263,6 +264,7 @@ type LogRow = {
   solutionType: string | null;
   solutionSummary: string | null;
   koPlanSummary: string | null;
+  toolCalls: string | null;
   rollbackAppliedAt: Date | null;
   rollbackBy: string | null;
   rollbackResult: string | null;
@@ -314,6 +316,116 @@ function formatVerifiedAt(d: Date | null): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+// n8n ReAct 루프가 저장한 도구 사용 내역.
+// { mode, iterations, calls: [{ tool, server, args, result_preview }] } 형태의 JSON 문자열.
+type ToolCall = {
+  tool?: string;
+  server?: string;
+  args?: unknown;
+  // result: 도구 결과 전체(신규). result_preview: 앞 500자(과거 데이터 호환용).
+  result?: string;
+  result_preview?: string;
+  // thought: AI 가 이 도구를 선택한 이유(해당 턴의 추론).
+  // interpretation: 이 도구 결과에 대한 AI 의 해석(다음 턴의 추론 / 마지막은 최종 plan 요약).
+  thought?: string;
+  interpretation?: string;
+};
+type StoredToolCalls = {
+  mode?: string;
+  iterations?: number;
+  // conclusion: 최종 plan 요약 — 전체 조사 결과에 대한 AI 의 최종 결론.
+  conclusion?: string;
+  calls?: ToolCall[];
+};
+
+function parseToolCalls(s: string | null): StoredToolCalls | null {
+  if (!s) return null;
+  try {
+    const v = JSON.parse(s);
+    if (!v || typeof v !== "object") return null;
+    const obj = v as StoredToolCalls;
+    // calls 가 배열이 아니면 표시할 게 없으므로 무시한다.
+    if (!Array.isArray(obj.calls)) return null;
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+// ReAct 가 실제로 어떤 MCP 도구를 호출했는지 관리자가 검토하는 뷰.
+function ToolCallsView({ data }: { data: StoredToolCalls }) {
+  const calls = data.calls ?? [];
+  return (
+    <div className="tool-calls">
+      <p className="tool-calls__meta">
+        ReAct 루프에서 <strong>{calls.length}회</strong> 도구를 호출했습니다
+        {typeof data.iterations === "number" ? ` (반복 ${data.iterations}회)` : ""}.
+      </p>
+      {calls.length === 0 ? (
+        <p style={{ margin: 0, color: "#64748b" }}>
+          호출된 도구가 없습니다 — AI 가 도구 없이 해결책을 생성했습니다.
+        </p>
+      ) : (
+        <ol className="tool-calls__list">
+          {calls.map((c, i) => (
+            <li key={i} className="tool-calls__item">
+              <div className="tool-calls__head">
+                <span className="tool-calls__name">{c.tool ?? "(unknown)"}</span>
+                {c.server && (
+                  <span className="tool-calls__server">{c.server}</span>
+                )}
+              </div>
+              {c.thought && (
+                <div className="tool-calls__field">
+                  <span className="tool-calls__label">선택 이유</span>
+                  <ToolResult
+                    text={c.thought}
+                    variant="prose"
+                    expandLabel="전체 추론 보기"
+                  />
+                </div>
+              )}
+              {c.args !== undefined && c.args !== null && (
+                <div className="tool-calls__field">
+                  <span className="tool-calls__label">인자</span>
+                  <pre>{pretty(c.args)}</pre>
+                </div>
+              )}
+              {(() => {
+                // 전체 결과(result)를 우선 사용하고, 없으면 과거 데이터의 미리보기로 폴백한다.
+                const resultText = c.result ?? c.result_preview;
+                if (!resultText) return null;
+                return (
+                  <div className="tool-calls__field">
+                    <span className="tool-calls__label">결과</span>
+                    <ToolResult text={resultText} />
+                  </div>
+                );
+              })()}
+              {c.interpretation && (
+                <div className="tool-calls__field">
+                  <span className="tool-calls__label">결과 해석</span>
+                  <ToolResult
+                    text={c.interpretation}
+                    variant="prose"
+                    expandLabel="전체 해석 보기"
+                  />
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {data.conclusion && (
+        <div className="tool-calls__conclusion">
+          <span className="tool-calls__label">최종 결론</span>
+          <p className="tool-result__prose">{data.conclusion}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // 모든 plan 이력을 최신순으로 보여주는 공통 컴포넌트.
@@ -437,6 +549,18 @@ function PlanHistory({
             </PlanModalButton>
           ) : null;
 
+          // ReAct 도구 사용 내역 — AI 가 도구를 제대로 호출했는지 관리자가 확인한다.
+          const toolCalls = parseToolCalls(log.toolCalls);
+          const toolCallsButton = toolCalls ? (
+            <PlanModalButton
+              label={`${order}차 도구 사용 내역 보기`}
+              title={`${order}차 도구 사용 내역 (ReAct)`}
+              variant="default"
+            >
+              <ToolCallsView data={toolCalls} />
+            </PlanModalButton>
+          ) : null;
+
           // 각 차수의 해결책 한글 요약 — solution_summary (LLM) → ko_plan_summary → plan.actions 순.
           const koPlan = planKoSummary({
             plan: log.plan,
@@ -458,6 +582,7 @@ function PlanHistory({
                       {planButton}
                       {feedbackButton}
                       {verifyButton}
+                      {toolCallsButton}
                     </>
                   ) : (
                     <>
@@ -465,6 +590,7 @@ function PlanHistory({
                       {resultButton}
                       {feedbackButton}
                       {verifyButton}
+                      {toolCallsButton}
                     </>
                   )}
                   <span className="plan-history__divider" aria-hidden />
