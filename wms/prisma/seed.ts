@@ -199,7 +199,7 @@ async function main() {
             server: "k8s",
             args: { namespace: "default", pod: "orders-7d9c5" },
             thought:
-              "알람이 CrashLoopBackOff 이므로, 먼저 Pod 가 실제로 어떤 상태로 종료되는지(재시작 횟수·마지막 종료 사유)를 확인해 원인 방향을 좁힌다.",
+              "알람이 CrashLoopBackOff 이므로, 먼저 Pod 의 종료 상태(재시작 횟수·종료 코드)와 컨테이너 로그를 함께 확인해 OOM 여부 등 원인 방향을 좁힌다.",
             result:
               '{"phase":"Running","restartCount":7,"lastState":{"terminated":{"reason":"Error","exitCode":137}}}',
             interpretation:
@@ -209,8 +209,9 @@ async function main() {
             tool: "query_loki",
             server: "loki",
             args: { query: '{pod="orders-7d9c5"} |= "OOM"', limit: 50 },
+            // get_pod_status 와 같은 판단으로 한 턴에서 함께 호출된 도구 → 같은 단계로 묶인다.
             thought:
-              "exitCode 137 은 OOMKill 을 의심하게 하므로, 컨테이너 로그에서 'OOM' 키워드로 실제 메모리 초과 종료 로그가 있는지 직접 확인한다.",
+              "알람이 CrashLoopBackOff 이므로, 먼저 Pod 의 종료 상태(재시작 횟수·종료 코드)와 컨테이너 로그를 함께 확인해 OOM 여부 등 원인 방향을 좁힌다.",
             // 긴 결과 예시 — 상세 화면에서 "전체 결과 보기" 토글로 펼쳐진다.
             result: Array.from(
               { length: 12 },
