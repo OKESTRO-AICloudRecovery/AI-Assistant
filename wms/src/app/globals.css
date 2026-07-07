@@ -3892,28 +3892,6 @@ details.nodes-manager__guide[open] > summary::before { content: "▾"; }
   line-height: 1.55;
   color: var(--wms-text);
 }
-/* 추론 단계(ReAct 턴) 묶음 */
-.tool-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.tool-step {
-  border-left: 3px solid var(--wms-accent);
-  padding-left: 12px;
-}
-.tool-step__thought {
-  margin-bottom: 10px;
-}
-.tool-step__label {
-  display: inline-block;
-  margin-bottom: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--wms-accent-hover);
-}
 .tool-calls__list {
   list-style: none;
   margin: 0;
