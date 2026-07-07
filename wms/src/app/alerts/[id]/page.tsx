@@ -400,7 +400,7 @@ function ToolCallsView({ data }: { data: StoredToolCalls }) {
                 return (
                   <div className="tool-calls__field">
                     <span className="tool-calls__label">결과</span>
-                    <ToolResult text={resultText} />
+                    <ToolResult text={resultText} expandLabel="전체 결과 보기" />
                   </div>
                 );
               })()}

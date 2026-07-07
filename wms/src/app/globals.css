@@ -3958,8 +3958,10 @@ details.nodes-manager__guide[open] > summary::before { content: "▾"; }
 }
 .tool-calls__field pre {
   margin: 0;
-  max-height: 220px;
-  overflow: auto;
+  /* 안쪽 세로 스크롤을 두지 않는다 — 길면 ToolResult 가 접고, 펼치면 모달 하나만 스크롤한다. */
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* 도구 결과 접기/펼치기 토글 (ToolResult) */
