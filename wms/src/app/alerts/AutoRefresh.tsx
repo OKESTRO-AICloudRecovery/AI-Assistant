@@ -12,6 +12,12 @@ export default function AutoRefresh({ intervalMs }: { intervalMs: number }) {
   const router = useRouter();
   useEffect(() => {
     const id = setInterval(() => {
+      // 모달(native <dialog showModal>)이 열려 있는 동안에는 새로고침을 건너뛴다.
+      // router.refresh() 가 열린 모달을 닫아버려 내용을 읽던 사용자의 흐름을 끊기 때문.
+      // 모달을 닫으면 다음 tick 부터 다시 새로고침이 재개된다.
+      if (typeof document !== "undefined" && document.querySelector("dialog[open]")) {
+        return;
+      }
       router.refresh();
     }, intervalMs);
     return () => clearInterval(id);
