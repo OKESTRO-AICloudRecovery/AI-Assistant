@@ -307,7 +307,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  alert: $json.alert,\n  plan: $json.plan,\n  alert_summary: $json.plan?.alert_summary,\n  solution_summary: $json.plan?.solution_summary,\n  solution_type: $json.plan?.solution_type,\n  tool_calls: $json._react?.tool_calls\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  alert: $json.alert,\n  plan: $json.plan,\n  alert_summary: $json.plan?.alert_summary,\n  solution_summary: $json.plan?.solution_summary,\n  solution_type: $json.plan?.solution_type,\n  tool_calls: $json.tool_calls\n}) }}",
         "options": {
           "response": {
             "response": {}
