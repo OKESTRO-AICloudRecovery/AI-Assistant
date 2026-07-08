@@ -30,9 +30,10 @@ mcp_server/
 ├── loki_mcp/server.py       # Loki MCP (포트 8082)
 ├── k8s_mcp/server.py        # Kubernetes MCP, read-only (포트 8083)
 ├── k8s_mcp/kubeconfig.py    # 고객사 접속정보 → 임시 kubeconfig 생성
-├── deploy/
-│   ├── mcp-readonly-rbac.yaml  # K8s 읽기 전용 RBAC (마스터에서 apply)
-│   └── make-kubeconfig.sh      # (단일 backend 시절) 읽기 전용 kubeconfig 생성
+# ※ 마스터에서 실행하는 K8s 매니페스트/스크립트는 infra/rbac/ 로 이동:
+#     infra/rbac/mcp-readonly-rbac.yaml  (읽기 전용 RBAC)
+#     infra/rbac/make-kubeconfig.sh      (읽기 전용 kubeconfig 생성)
+#   이 mcp_server 폴더는 MCP 서버 "이미지"만 담당(빌드→레지스트리→compose 로 컨테이너 기동).
 ├── Dockerfile               # amd64 멀티아키 빌드 (kubectl + pip 의존성 포함)
 ├── docker-compose.yml       # 서버별 컨테이너 3개
 ├── requirements.txt         # cryptography, psycopg
@@ -128,9 +129,9 @@ K8s MCP는 `kubectl`로 클러스터에 질의합니다. 필요한 동작은 전
 대상 클러스터의 **마스터(컨트롤플레인) 노드**에서, admin kubectl 권한으로:
 
 ```bash
-# (이 저장소의 deploy/ 파일들을 마스터 노드로 복사한 뒤)
-kubectl apply -f mcp-readonly-rbac.yaml
-# k3s라면: sudo k3s kubectl apply -f mcp-readonly-rbac.yaml
+# (RBAC 매니페스트는 infra/rbac/ 에 있다 — 마스터에서 infra 만 sparse-checkout 해도 포함됨)
+kubectl apply -f infra/rbac/mcp-readonly-rbac.yaml
+# k3s라면: sudo k3s kubectl apply -f infra/rbac/mcp-readonly-rbac.yaml
 ```
 
 이 매니페스트가 만드는 것:

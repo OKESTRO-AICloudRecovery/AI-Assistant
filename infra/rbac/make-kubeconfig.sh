@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # 대상 K8s "마스터 노드"에서 실행한다 (admin kubectl 권한 필요).
-# mcp-readonly-rbac.yaml 을 먼저 apply 한 뒤 실행하면,
+# infra/rbac/mcp-readonly-rbac.yaml 을 먼저 apply 한 뒤 실행하면,
 # mcp-reader ServiceAccount 토큰 기반의 "읽기 전용 kubeconfig" 를 만들어 준다.
 # 생성된 파일을 MCP 호스트로 복사해 KUBECONFIG로 지정한다.
 #
