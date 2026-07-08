@@ -198,6 +198,7 @@ async function main() {
             tool: "get_pod_status",
             server: "k8s",
             args: { namespace: "default", pod: "orders-7d9c5" },
+            turn: 0,
             purpose:
               "CrashLoopBackOff 원인을 좁히기 위해, orders-7d9c5 Pod 의 재시작 횟수와 마지막 종료(lastState.terminated) 사유·종료 코드를 확인한다.",
             result:
@@ -209,6 +210,7 @@ async function main() {
             tool: "query_loki",
             server: "loki",
             args: { query: '{pod="orders-7d9c5"} |= "OOM"', limit: 50 },
+            turn: 0,
             purpose:
               'exitCode 137 이 OOMKill 을 의심하게 하므로, LogQL 쿼리 {pod="orders-7d9c5"} |= "OOM" 로 컨테이너 로그에서 실제 OOM 종료 흔적을 찾는다.',
             // 긴 결과 예시 — 상세 화면에서 "전체 결과 보기" 토글로 펼쳐진다.
@@ -227,6 +229,7 @@ async function main() {
               query:
                 'container_memory_working_set_bytes{pod="orders-7d9c5"}',
             },
+            turn: 1,
             purpose:
               "OOM 을 수치로 확증하기 위해, container_memory_working_set_bytes 메트릭으로 실제 working set 메모리가 256Mi(268435456 byte) 한도에 얼마나 근접하는지 조회한다.",
             result:
