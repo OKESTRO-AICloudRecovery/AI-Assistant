@@ -327,6 +327,8 @@ type ToolCall = {
   // result: 도구 결과 전체(신규). result_preview: 앞 500자(과거 데이터 호환용).
   result?: string;
   result_preview?: string;
+  // turn: 이 도구가 호출된 ReAct 턴 번호(같은 턴의 병렬 호출은 동일). 턴별 그룹핑용.
+  turn?: number;
   // purpose: 이 도구를 이 인자로 호출한 목적(요약 패스가 생성, 한국어).
   // finding: 이 결과가 보여주는 핵심을 요약한 문장(요약 패스가 생성, 한국어).
   purpose?: string;
@@ -357,68 +359,113 @@ function parseToolCalls(s: string | null): StoredToolCalls | null {
   }
 }
 
+// 한 도구 호출 카드. seq = 전체 통산 호출 번호.
+function ToolCallCard({
+  c,
+  seq,
+  conclusion,
+}: {
+  c: ToolCall;
+  seq: number;
+  conclusion: string;
+}) {
+  const resultText = c.result ?? c.result_preview;
+  // 목적: 요약 패스(purpose) 우선, 없으면 구버전 thought.
+  const purpose = c.purpose || c.thought || "";
+  // 결과 요약: finding 우선. 구버전 interpretation 은 결론과 같으면(=해석이 아니라 결론) 제외.
+  const finding =
+    c.finding ||
+    (c.interpretation && c.interpretation !== conclusion ? c.interpretation : "");
+  return (
+    <li className="tool-calls__item">
+      <div className="tool-calls__head">
+        <span className="tool-calls__seq">{seq}</span>
+        <span className="tool-calls__name">{c.tool ?? "(unknown)"}</span>
+        {c.server && <span className="tool-calls__server">{c.server}</span>}
+      </div>
+      {purpose && (
+        <div className="tool-calls__field">
+          <span className="tool-calls__label">목적</span>
+          <ToolResult text={purpose} variant="prose" expandLabel="전체 보기" />
+        </div>
+      )}
+      {c.args !== undefined && c.args !== null && (
+        <div className="tool-calls__field">
+          <span className="tool-calls__label">인자</span>
+          <pre>{pretty(c.args)}</pre>
+        </div>
+      )}
+      {resultText && (
+        <div className="tool-calls__field">
+          <span className="tool-calls__label">결과</span>
+          <ToolResult text={resultText} expandLabel="전체 결과 보기" />
+        </div>
+      )}
+      {finding && (
+        <div className="tool-calls__field">
+          <span className="tool-calls__label">결과 요약</span>
+          <ToolResult text={finding} variant="prose" expandLabel="전체 보기" />
+        </div>
+      )}
+    </li>
+  );
+}
+
 // ReAct 가 어떤 MCP 도구를 왜 호출했고 결과가 무엇을 뜻하는지 관리자가 검토하는 뷰.
-// 호출마다 [목적 → 인자 → 결과(JSON) → 결과 요약] 을 사람이 읽을 수 있게 보여주고,
-// 맨 아래에 전체 조사에 대한 최종 결론을 한 번 붙인다.
+// turn 정보가 있으면 ReAct 턴별로 묶어 보여주고(같은 턴의 병렬 호출은 한 그룹),
+// 없으면(구버전 데이터) 평면 리스트로 보여준다. 각 호출은 [목적 → 인자 → 결과 → 결과 요약].
 function ToolCallsView({ data }: { data: StoredToolCalls }) {
   const calls = data.calls ?? [];
   const conclusion = data.conclusion ?? "";
+
+  // 모든 호출에 turn 이 있으면 턴별 그룹핑. (연속 호출을 turn 값 기준으로 묶음 — 같은 턴은 인접)
+  const hasTurns =
+    calls.length > 0 && calls.every((c) => typeof c.turn === "number");
+  const groups: { calls: ToolCall[] }[] = [];
+  if (hasTurns) {
+    let prevTurn: number | undefined;
+    for (const c of calls) {
+      if (groups.length === 0 || c.turn !== prevTurn) groups.push({ calls: [c] });
+      else groups[groups.length - 1].calls.push(c);
+      prevTurn = c.turn;
+    }
+  }
+
+  let seq = 0;
   return (
     <div className="tool-calls">
       <p className="tool-calls__meta">
-        ReAct 루프에서 <strong>{calls.length}회</strong> 도구를 호출했습니다.
+        ReAct 루프에서 <strong>{calls.length}회</strong> 도구를 호출했습니다
+        {hasTurns ? ` · ${groups.length}개 턴` : ""}.
       </p>
       {calls.length === 0 ? (
         <p style={{ margin: 0, color: "#64748b" }}>
           호출된 도구가 없습니다 — AI 가 도구 없이 해결책을 생성했습니다.
         </p>
+      ) : hasTurns ? (
+        <div className="tool-turns">
+          {groups.map((g, gi) => (
+            <div key={gi} className="tool-turn">
+              <div className="tool-turn__header">
+                <span className="tool-turn__badge">{gi + 1}턴</span>
+                <span className="tool-turn__count">도구 {g.calls.length}개</span>
+              </div>
+              <ol className="tool-calls__list">
+                {g.calls.map((c) => {
+                  seq += 1;
+                  return (
+                    <ToolCallCard key={seq} c={c} seq={seq} conclusion={conclusion} />
+                  );
+                })}
+              </ol>
+            </div>
+          ))}
+        </div>
       ) : (
         <ol className="tool-calls__list">
-          {calls.map((c, i) => {
-            const resultText = c.result ?? c.result_preview;
-            // 목적: 요약 패스(purpose) 우선, 없으면 구버전 thought.
-            const purpose = c.purpose || c.thought || "";
-            // 결과 요약: finding 우선. 구버전 interpretation 은 결론과 같으면(=해석이 아니라 결론) 제외.
-            const finding =
-              c.finding ||
-              (c.interpretation && c.interpretation !== conclusion
-                ? c.interpretation
-                : "");
-            return (
-              <li key={i} className="tool-calls__item">
-                <div className="tool-calls__head">
-                  <span className="tool-calls__seq">{i + 1}</span>
-                  <span className="tool-calls__name">{c.tool ?? "(unknown)"}</span>
-                  {c.server && (
-                    <span className="tool-calls__server">{c.server}</span>
-                  )}
-                </div>
-                {purpose && (
-                  <div className="tool-calls__field">
-                    <span className="tool-calls__label">목적</span>
-                    <ToolResult text={purpose} variant="prose" expandLabel="전체 보기" />
-                  </div>
-                )}
-                {c.args !== undefined && c.args !== null && (
-                  <div className="tool-calls__field">
-                    <span className="tool-calls__label">인자</span>
-                    <pre>{pretty(c.args)}</pre>
-                  </div>
-                )}
-                {resultText && (
-                  <div className="tool-calls__field">
-                    <span className="tool-calls__label">결과</span>
-                    <ToolResult text={resultText} expandLabel="전체 결과 보기" />
-                  </div>
-                )}
-                {finding && (
-                  <div className="tool-calls__field">
-                    <span className="tool-calls__label">결과 요약</span>
-                    <ToolResult text={finding} variant="prose" expandLabel="전체 보기" />
-                  </div>
-                )}
-              </li>
-            );
+          {calls.map((c) => {
+            seq += 1;
+            return <ToolCallCard key={seq} c={c} seq={seq} conclusion={conclusion} />;
           })}
         </ol>
       )}

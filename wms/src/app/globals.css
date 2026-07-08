@@ -4004,3 +4004,32 @@ details.nodes-manager__guide[open] > summary::before { content: "▾"; }
 .tool-calls__conclusion .tool-result__prose {
   margin-top: 4px;
 }
+
+/* ReAct 턴별 그룹 (도구 사용 내역) */
+.tool-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tool-turn {
+  border-left: 3px solid var(--wms-accent);
+  padding-left: 12px;
+}
+.tool-turn__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tool-turn__badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--wms-accent);
+  border-radius: var(--wms-radius-sm);
+  padding: 2px 10px;
+}
+.tool-turn__count {
+  font-size: 12px;
+  color: var(--wms-text-muted);
+}
