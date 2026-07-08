@@ -5,7 +5,8 @@ import CopyField from "./CopyField";
 
 export const dynamic = "force-dynamic";
 
-// 사용자가 자기 Prometheus(메트릭/알람)·Loki(로그, Promtail)에 무엇을 넣어야 하는지 안내하는 페이지.
+// 사용자가 자기 모니터링 스택(Prometheus·Loki·Alertmanager)을 WMS 에 붙이는 방법을 안내하는 페이지.
+// 순서: (1) 식별 라벨(cluster/account) → (2) 알람 룰 → (3) Alertmanager 수신기(n8n webhook).
 // 핵심: 로그인한 계정의 userId(ULID)를 account 라벨 값으로 그대로 복사하게 한다.
 export default async function GuidePage() {
   const session = await getSession();
@@ -18,20 +19,64 @@ export default async function GuidePage() {
     cluster: <환경 이름>        # 이 환경을 가리키는 이름 (아래 2번 참고)
     account: ${account}   # 내 account 값 (위 1번에서 복사)`;
 
+  // Prometheus 알람 룰 예시 — labels.severity / annotations.summary·description 가 핵심.
+  const promRuleYaml = `groups:
+  - name: node-basic
+    rules:
+      - alert: NodeFilesystemAlmostOutOfSpace
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical        # plan 심각도 판단에 반영
+        annotations:
+          summary: "루트 파일시스템 여유 공간 부족"          # 사람이 읽는 요약
+          description: "{{ $labels.instance }} 루트 여유 공간이 임계치 아래입니다."`;
+
   const promtailYaml = `clients:
   - url: http://<loki-host>:3100/loki/api/v1/push
     external_labels:
       cluster: <환경 이름>      # Prometheus 와 똑같은 값
       account: ${account} # Prometheus 와 똑같은 값`;
 
+  // Loki ruler(LogQL) 로그 기반 알람 예시 — 같은 Alertmanager 로 보낸다.
+  const lokiRuleYaml = `groups:
+  - name: log-errors
+    rules:
+      - alert: HighErrorLogRate
+        expr: sum(rate({cluster="<환경 이름>"} |= "ERROR" [5m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "에러 로그 급증 감지"
+          description: "최근 5분간 ERROR 로그가 임계치를 초과했습니다."`;
+
+  // Alertmanager 수신기 — 이 한 블록이 없으면 알람이 발생해도 WMS 로 오지 않는다.
+  const alertmanagerYaml = `route:
+  receiver: wms-n8n
+receivers:
+  - name: wms-n8n
+    webhook_configs:
+      - url: http://<n8n-host>/webhook/alert   # n8n AlertWebhook
+        send_resolved: true                    # 해소(resolved) 알람도 전송`;
+
+  // 발생부터 WMS 저장까지의 전체 경로.
+  const flowDiagram = `Prometheus 룰 / Loki ruler
+      └─(발생)─> Alertmanager ─(webhook)─> n8n AlertWebhook
+                                                └─> SwitchByStatus
+                                                     ├ firing   → ReAct 루프 → WMS 저장(소유 계정에만 표시)
+                                                     └ resolved → WMS 상태 갱신`;
+
   return (
     <div className="wms-page wms-page--wide">
-      <h1>연동 가이드 — 라벨 설정</h1>
+      <h1>연동 가이드 — 모니터링 스택 연동</h1>
       <p className="nodes-manager__hint">
         WMS 는 들어오는 알람을 <strong>계정(사용자)별로 격리</strong>합니다. 알람·로그에 어느 계정·환경
         것인지가 실려 있어야 하므로, 각 환경의 <strong>Prometheus(메트릭/알람)</strong> 와{" "}
         <strong>Loki(로그)</strong> 에 <code>cluster</code>·<code>account</code> 라벨을 한 번만 설정하면
-        됩니다. 그 뒤로는 모든 알람·로그에 자동으로 붙어 들어옵니다.
+        됩니다. 그 뒤로는 모든 알람·로그에 자동으로 붙어 들어옵니다. 아래 순서대로{" "}
+        <strong>(1) 라벨 → (2) 알람 룰 → (3) Alertmanager 수신기</strong>까지 설정하면 알람이 WMS 까지
+        도달합니다.
       </p>
 
       {/* 1. 내 account 값 */}
@@ -62,40 +107,86 @@ export default async function GuidePage() {
         </ul>
       </section>
 
-      {/* 3. Prometheus */}
+      {/* 3. Prometheus — 라벨 + 알람 룰 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">3. Prometheus (메트릭·알람)</h2>
+        <h2 className="cluster-import__title">3. Prometheus (메트릭·라벨·알람 룰)</h2>
         <p className="cluster-import__sub">
-          <code>prometheus.yml</code> 의 <code>global.external_labels</code> 에 두 라벨을 추가하고
-          Prometheus 를 reload 하세요. 여기서 <code>account</code> 가 알람의 소유 계정을 결정합니다.
+          <strong>① 식별 라벨</strong> — <code>prometheus.yml</code> 의{" "}
+          <code>global.external_labels</code> 에 두 라벨을 추가하고 Prometheus 를 reload 하세요. 여기서{" "}
+          <code>account</code> 가 알람의 소유 계정을 결정합니다.
         </p>
         <pre>{promYaml}</pre>
         <p className="cluster-import__field-hint">
           한 사용자가 여러 환경을 쓰면 환경마다 <code>cluster</code> 만 다르게 두고{" "}
           <code>account</code> 는 모두 위 값으로 동일하게 둡니다.
         </p>
+        <p className="cluster-import__sub">
+          <strong>② 알람 룰</strong> — <code>rule_files</code> 에 등록한 룰에서 발생 조건과 메타데이터를
+          정의합니다. WMS·ReAct 가 알람을 제대로 처리하려면 아래 필드를 갖춰야 합니다.
+        </p>
+        <ul className="guide__list">
+          <li>
+            <code>labels.severity</code> — plan 의 심각도 판단에 반영됩니다.
+          </li>
+          <li>
+            <code>annotations.summary</code>/<code>description</code> — ReAct 초기 프롬프트이자 WMS
+            요약의 기반입니다. <strong>구체적일수록 Claude 의 조사·진단 품질이 올라갑니다.</strong>
+          </li>
+          <li>
+            <code>alertname</code>·<code>instance</code> — 알람 식별·표시의 기본 키이므로 항상
+            포함합니다.
+          </li>
+        </ul>
+        <pre>{promRuleYaml}</pre>
       </section>
 
-      {/* 4. Loki / Promtail */}
+      {/* 4. Loki / Promtail — 라벨 + 로그 기반 알람 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">4. Loki (로그) — Promtail</h2>
+        <h2 className="cluster-import__title">4. Loki (로그·라벨·로그 기반 알람)</h2>
         <p className="cluster-import__sub">
-          Loki 는 Prometheus 같은 <code>global.external_labels</code> 가 없습니다. 로그 스트림의 라벨은
-          <strong> Promtail</strong>(또는 Grafana Alloy)이 붙이므로, Promtail 설정의{" "}
-          <code>clients</code> 아래 <code>external_labels</code> 에 같은 값을 넣습니다.
+          <strong>① 식별 라벨</strong> — Loki 는 Prometheus 같은 <code>global.external_labels</code> 가
+          없습니다. 로그 스트림의 라벨은 <strong>Promtail</strong>(또는 Grafana Alloy)이 붙이므로,
+          Promtail 설정의 <code>clients</code> 아래 <code>external_labels</code> 에 같은 값을 넣습니다.
         </p>
         <pre>{promtailYaml}</pre>
         <p className="cluster-import__field-hint">
-          Prometheus 와 <strong>똑같이 둘 다</strong> 넣으세요. Loki ruler 로 로그 기반 알람을 보내면
-          그 알람의 라벨이 <strong>로그 스트림에서</strong> 오므로, <code>account</code> 가 없으면 그
-          알람이 어느 계정인지 구분되지 않고 n8n·MCP 의 <code>(account, cluster)</code> 라우팅도
+          Prometheus 와 <strong>똑같이 둘 다</strong> 넣으세요. <code>account</code> 가 없으면 그 로그
+          알람이 어느 계정인지 구분되지 않아 n8n·MCP 의 <code>(account, cluster)</code> 라우팅이
           어긋납니다. <code>cluster</code> 는 에이전트가 로그를 환경별로 좁혀 조회하는 데도 쓰입니다.
         </p>
+        <p className="cluster-import__sub">
+          <strong>② 로그 기반 알람</strong> — Loki <strong>ruler</strong> 에 LogQL 룰을 등록하면 특정
+          로그 패턴이 나타날 때 알람을 냅니다. 이 알람도 메트릭 알람과{" "}
+          <strong>같은 Alertmanager</strong> 로 보내 동일 경로를 타게 합니다.
+        </p>
+        <pre>{lokiRuleYaml}</pre>
       </section>
 
-      {/* 5. 동작 흐름 */}
+      {/* 5. Alertmanager — WMS 도달 경로 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">5. 이렇게 동작합니다</h2>
+        <h2 className="cluster-import__title">5. Alertmanager — 알람을 WMS 로 보내기</h2>
+        <p className="cluster-import__sub">
+          위 룰에서 발생한 알람이 실제 WMS 파이프라인에 닿으려면 Alertmanager 수신기(receiver)를 n8n
+          웹훅으로 연결해야 합니다. <strong>이 블록이 없으면 알람은 발생해도 WMS 로 오지 않습니다.</strong>
+        </p>
+        <pre>{alertmanagerYaml}</pre>
+        <ul className="guide__list">
+          <li>
+            <code>send_resolved: true</code> — 해소(resolved) 알람까지 보내면 WMS 가 알람의
+            firing→resolved 상태 전이를 추적합니다.
+          </li>
+          <li>
+            과도한 <code>group_by</code> 는 지양하세요. ReAct 는 배열의 <strong>첫 알람만</strong>{" "}
+            (<code>alerts[0]</code>) 조사하므로, 성격이 다른 알람이 한 그룹으로 묶이면 일부가 조사에서
+            누락될 수 있습니다.
+          </li>
+        </ul>
+      </section>
+
+      {/* 6. 동작 흐름 */}
+      <section className="cluster-import">
+        <h2 className="cluster-import__title">6. 이렇게 동작합니다</h2>
+        <pre>{flowDiagram}</pre>
         <ol className="guide__list">
           <li>
             Prometheus/Alertmanager(알람)와 Promtail→Loki(로그)에 <code>cluster</code>·
@@ -116,9 +207,9 @@ export default async function GuidePage() {
         </ol>
       </section>
 
-      {/* 6. 주의 */}
+      {/* 7. 주의 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">6. 알아둘 점</h2>
+        <h2 className="cluster-import__title">7. 알아둘 점</h2>
         <ul className="guide__list">
           <li>
             <code>account</code> 라벨이 <strong>없는</strong> 알람도 깨지지 않습니다 — 기존처럼 노드
