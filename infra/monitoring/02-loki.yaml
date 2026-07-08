@@ -224,9 +224,13 @@ metadata:
   labels:
     app: loki
 spec:
+  # 클러스터 밖 MCP 호스트(예: 10.0.2.122)가 Loki 에 접근할 수 있도록 NodePort 로 노출한다.
+  # (Prometheus 가 NodePort 30090 인 것과 동일 패턴. 접근 주소는 <노드 IP>:30100)
+  type: NodePort
   selector:
     app: loki
   ports:
     - name: http
       port: 3100
       targetPort: 3100
+      nodePort: 30100
