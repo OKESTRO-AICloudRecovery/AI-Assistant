@@ -17,6 +17,7 @@ import PlanModalButton from "./PlanModalButton";
 import RawDataButton from "./RawDataButton";
 import PlanActionButtons, { type ApprovalState } from "./PlanActionButtons";
 import RollbackButton from "./RollbackButton";
+import ToolResult from "./ToolResult";
 import { extractCleanRollback } from "@/lib/rollback";
 
 export const dynamic = "force-dynamic";
@@ -263,6 +264,7 @@ type LogRow = {
   solutionType: string | null;
   solutionSummary: string | null;
   koPlanSummary: string | null;
+  toolCalls: string | null;
   rollbackAppliedAt: Date | null;
   rollbackBy: string | null;
   rollbackResult: string | null;
@@ -314,6 +316,120 @@ function formatVerifiedAt(d: Date | null): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+// n8n ReAct 루프가 저장한 도구 사용 내역.
+// { mode, iterations, calls: [{ tool, server, args, result_preview }] } 형태의 JSON 문자열.
+type ToolCall = {
+  tool?: string;
+  server?: string;
+  args?: unknown;
+  // result: 도구 결과 전체(신규). result_preview: 앞 500자(과거 데이터 호환용).
+  result?: string;
+  result_preview?: string;
+  // purpose: 이 도구를 이 인자로 호출한 목적(요약 패스가 생성, 한국어).
+  // finding: 이 결과가 보여주는 핵심을 요약한 문장(요약 패스가 생성, 한국어).
+  purpose?: string;
+  finding?: string;
+  // (구버전 호환) thought/interpretation — 요약 패스 이전 데이터.
+  thought?: string;
+  interpretation?: string;
+};
+type StoredToolCalls = {
+  mode?: string;
+  iterations?: number;
+  // conclusion: 최종 plan 요약 — 전체 조사 결과에 대한 AI 의 최종 결론.
+  conclusion?: string;
+  calls?: ToolCall[];
+};
+
+function parseToolCalls(s: string | null): StoredToolCalls | null {
+  if (!s) return null;
+  try {
+    const v = JSON.parse(s);
+    if (!v || typeof v !== "object") return null;
+    const obj = v as StoredToolCalls;
+    // calls 가 배열이 아니면 표시할 게 없으므로 무시한다.
+    if (!Array.isArray(obj.calls)) return null;
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+// ReAct 가 어떤 MCP 도구를 왜 호출했고 결과가 무엇을 뜻하는지 관리자가 검토하는 뷰.
+// 호출마다 [목적 → 인자 → 결과(JSON) → 결과 요약] 을 사람이 읽을 수 있게 보여주고,
+// 맨 아래에 전체 조사에 대한 최종 결론을 한 번 붙인다.
+function ToolCallsView({ data }: { data: StoredToolCalls }) {
+  const calls = data.calls ?? [];
+  const conclusion = data.conclusion ?? "";
+  return (
+    <div className="tool-calls">
+      <p className="tool-calls__meta">
+        ReAct 루프에서 <strong>{calls.length}회</strong> 도구를 호출했습니다.
+      </p>
+      {calls.length === 0 ? (
+        <p style={{ margin: 0, color: "#64748b" }}>
+          호출된 도구가 없습니다 — AI 가 도구 없이 해결책을 생성했습니다.
+        </p>
+      ) : (
+        <ol className="tool-calls__list">
+          {calls.map((c, i) => {
+            const resultText = c.result ?? c.result_preview;
+            // 목적: 요약 패스(purpose) 우선, 없으면 구버전 thought.
+            const purpose = c.purpose || c.thought || "";
+            // 결과 요약: finding 우선. 구버전 interpretation 은 결론과 같으면(=해석이 아니라 결론) 제외.
+            const finding =
+              c.finding ||
+              (c.interpretation && c.interpretation !== conclusion
+                ? c.interpretation
+                : "");
+            return (
+              <li key={i} className="tool-calls__item">
+                <div className="tool-calls__head">
+                  <span className="tool-calls__seq">{i + 1}</span>
+                  <span className="tool-calls__name">{c.tool ?? "(unknown)"}</span>
+                  {c.server && (
+                    <span className="tool-calls__server">{c.server}</span>
+                  )}
+                </div>
+                {purpose && (
+                  <div className="tool-calls__field">
+                    <span className="tool-calls__label">목적</span>
+                    <ToolResult text={purpose} variant="prose" expandLabel="전체 보기" />
+                  </div>
+                )}
+                {c.args !== undefined && c.args !== null && (
+                  <div className="tool-calls__field">
+                    <span className="tool-calls__label">인자</span>
+                    <pre>{pretty(c.args)}</pre>
+                  </div>
+                )}
+                {resultText && (
+                  <div className="tool-calls__field">
+                    <span className="tool-calls__label">결과</span>
+                    <ToolResult text={resultText} expandLabel="전체 결과 보기" />
+                  </div>
+                )}
+                {finding && (
+                  <div className="tool-calls__field">
+                    <span className="tool-calls__label">결과 요약</span>
+                    <ToolResult text={finding} variant="prose" expandLabel="전체 보기" />
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {conclusion && (
+        <div className="tool-calls__conclusion">
+          <span className="tool-calls__label">최종 결론 (수집한 근거에 대한 해석)</span>
+          <p className="tool-result__prose">{conclusion}</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // 모든 plan 이력을 최신순으로 보여주는 공통 컴포넌트.
@@ -437,6 +553,18 @@ function PlanHistory({
             </PlanModalButton>
           ) : null;
 
+          // ReAct 도구 사용 내역 — AI 가 도구를 제대로 호출했는지 관리자가 확인한다.
+          const toolCalls = parseToolCalls(log.toolCalls);
+          const toolCallsButton = toolCalls ? (
+            <PlanModalButton
+              label={`${order}차 도구 사용 내역 보기`}
+              title={`${order}차 도구 사용 내역 (ReAct)`}
+              variant="default"
+            >
+              <ToolCallsView data={toolCalls} />
+            </PlanModalButton>
+          ) : null;
+
           // 각 차수의 해결책 한글 요약 — solution_summary (LLM) → ko_plan_summary → plan.actions 순.
           const koPlan = planKoSummary({
             plan: log.plan,
@@ -458,6 +586,7 @@ function PlanHistory({
                       {planButton}
                       {feedbackButton}
                       {verifyButton}
+                      {toolCallsButton}
                     </>
                   ) : (
                     <>
@@ -465,6 +594,7 @@ function PlanHistory({
                       {resultButton}
                       {feedbackButton}
                       {verifyButton}
+                      {toolCallsButton}
                     </>
                   )}
                   <span className="plan-history__divider" aria-hidden />

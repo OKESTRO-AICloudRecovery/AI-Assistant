@@ -118,6 +118,9 @@ model AlertLog {
   solutionSummary   String?   @map("solution_summary")
   // 해결책 적용 방식 — 현재 "k8s" / "ssh" 두 종류. 자유 문자열로 두고 화면에서만 알려진 값을 예쁘게 표시한다.
   solutionType      String?   @map("solution_type")
+  // ReAct 루프에서 AI 가 이 해결책을 도출하며 호출한 MCP 도구 사용 내역 — 관리자가 도구를 제대로 썼는지 확인하는 용도.
+  // { mode, iterations, calls: [{ tool, server, args, result_preview }] } 형태의 JSON 문자열. ReAct 경로가 아니면 NULL.
+  toolCalls         String?   @map("tool_calls")
   isApprove         Boolean?  @map("is_approve")
   // 한 해결책에 대해 최신 검증 결과 1건만 저장 (재검증 시 덮어씀).
   // verify_result 는 { verdict, score, short_comment, reason } 형태의 JSON 문자열.

@@ -187,6 +187,55 @@ async function main() {
       }),
       koPlanSummary: "orders Deployment 를 롤링 재시작하여 CrashLoopBackOff 상태를 해소합니다.",
       koResultSummary: "롤링 재시작 후 Pod 가 정상 기동되어 알람이 해소되었습니다.",
+      // ReAct 루프에서 AI 가 호출한 MCP 도구 사용 내역 데모 — 상세 화면 "도구 사용 내역 보기"로 확인.
+      toolCalls: JSON.stringify({
+        mode: "create",
+        iterations: 3,
+        conclusion:
+          "orders Pod 는 메모리 한도(256Mi)를 초과해 OOMKilled(exitCode 137)로 반복 종료되고 있었습니다. 우선 롤링 재시작으로 즉시 안정화한 뒤, 근본 원인인 메모리 한도 상향을 후속 조치로 제안합니다.",
+        calls: [
+          {
+            tool: "get_pod_status",
+            server: "k8s",
+            args: { namespace: "default", pod: "orders-7d9c5" },
+            purpose:
+              "CrashLoopBackOff 원인을 좁히기 위해, orders-7d9c5 Pod 의 재시작 횟수와 마지막 종료(lastState.terminated) 사유·종료 코드를 확인한다.",
+            result:
+              '{"phase":"Running","restartCount":7,"lastState":{"terminated":{"reason":"Error","exitCode":137}}}',
+            finding:
+              "restartCount=7, 마지막 종료 코드 137(=128+9, SIGKILL). OOMKill 가능성이 높다.",
+          },
+          {
+            tool: "query_loki",
+            server: "loki",
+            args: { query: '{pod="orders-7d9c5"} |= "OOM"', limit: 50 },
+            purpose:
+              'exitCode 137 이 OOMKill 을 의심하게 하므로, LogQL 쿼리 {pod="orders-7d9c5"} |= "OOM" 로 컨테이너 로그에서 실제 OOM 종료 흔적을 찾는다.',
+            // 긴 결과 예시 — 상세 화면에서 "전체 결과 보기" 토글로 펼쳐진다.
+            result: Array.from(
+              { length: 12 },
+              (_, i) =>
+                `ts=2026-05-07T04:5${i % 6}:0${i % 9}Z level=error pod=orders-7d9c5 msg="container killed" reason=OOMKilled memory.limit=256Mi memory.usage=255.${i}Mi restartCount=${i}`,
+            ).join("\n"),
+            finding:
+              "reason=OOMKilled 로그가 반복적으로 찍혀 있고 memory.limit=256Mi 근처에서 종료된다. OOM 확정.",
+          },
+          {
+            tool: "query_prometheus",
+            server: "prometheus",
+            args: {
+              query:
+                'container_memory_working_set_bytes{pod="orders-7d9c5"}',
+            },
+            purpose:
+              "OOM 을 수치로 확증하기 위해, container_memory_working_set_bytes 메트릭으로 실제 working set 메모리가 256Mi(268435456 byte) 한도에 얼마나 근접하는지 조회한다.",
+            result:
+              '{"metric":{"pod":"orders-7d9c5"},"value":[1715053200,"268435456"]}',
+            finding:
+              "working set 이 정확히 268435456 byte(=256Mi)로 한도에 도달. 메모리 한도 부족이 원인으로 확정.",
+          },
+        ],
+      }),
       isApprove: true,
     },
   });
