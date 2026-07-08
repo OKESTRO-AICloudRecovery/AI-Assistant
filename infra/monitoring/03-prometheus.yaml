@@ -91,6 +91,32 @@ data:
           - targets:
               - kube-state-metrics.monitoring.svc.cluster.local:8080
 
+      # kubelet cAdvisor — 컨테이너 단위 파일시스템/CPU/메모리 (container_fs_usage_bytes 등)
+      # apiserver proxy 경유로 각 노드 kubelet 의 /metrics/cadvisor 를 수집한다.
+      # (prometheus ClusterRole 의 nodes/proxy 권한 사용, SA 토큰으로 인증)
+      - job_name: kubernetes-cadvisor
+        scheme: https
+        tls_config:
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            regex: (.+)
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+          # instance/node/targetHost 를 node-exporter 잡과 동일하게 맞춰
+          # container_fs_usage_bytes{instance="<노드명>"} 같은 쿼리가 그대로 동작하도록 한다.
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: instance
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+          - source_labels: [__meta_kubernetes_node_address_InternalIP]
+            target_label: targetHost
+
   rules.yml: |
     groups:
       # ============================================================
