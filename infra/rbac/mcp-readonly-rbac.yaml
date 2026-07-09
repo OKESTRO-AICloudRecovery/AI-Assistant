@@ -82,3 +82,37 @@ subjects:
   - kind: ServiceAccount
     name: wms-reader
     namespace: kube-system
+---
+# ─────────────────────────────────────────────────────────────
+# node-diag-agent 접근용 권한 (monitoring 네임스페이스로 스코프)
+#
+# node-diag-mcp 는 각 노드의 agent Pod 를 Kubernetes API server 의 pods/proxy 서브리소스로
+# 호출한다. 그 GET 접근에 필요한 권한만 monitoring 네임스페이스로 한정해 부여한다.
+# (조치가 아니라 '읽기 전용 진단' 이므로 get 만. pod 목록 조회는 위 ClusterRole 로 이미 가능.)
+# 클러스터 전체가 아니라 agent 가 사는 monitoring 네임스페이스로 최소화한다.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: node-diag-proxy
+  namespace: monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-diag-proxy-binding
+  namespace: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: node-diag-proxy
+subjects:
+  - kind: ServiceAccount
+    name: mcp-reader
+    namespace: mcp
+  - kind: ServiceAccount
+    name: wms-reader
+    namespace: kube-system

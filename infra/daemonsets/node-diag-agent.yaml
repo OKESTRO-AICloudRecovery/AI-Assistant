@@ -1,0 +1,110 @@
+# node-diag-agent DaemonSet (대상 클러스터의 각 노드에 배포)
+#
+#   sudo kubectl apply -f infra/daemonsets/node-diag-agent.yaml
+#
+# 노드 파일시스템 상태를 "읽기 전용"으로 조회하는 진단 모듈이다. df/du 로 안 보이는
+# 원인(어느 디렉터리·파일이 용량을 먹는지, inode 고갈, 삭제됐지만 열려있는 파일)을 확인한다.
+#
+# 접근 경로: 우리쪽 node-diag-mcp 는 이 Pod 에 직접 붙지 않고, Kubernetes API server 의
+#   pods/proxy 를 경유해 호출한다(hostPort/NodePort/SSH 불필요). 따라서 접근 통제는
+#   기존 read-only RBAC(infra/rbac/mcp-readonly-rbac.yaml 의 pods/proxy 권한)가 담당한다.
+#
+# 안전:
+#   - 호스트를 read-only hostPath 로만 마운트(/ → /host/root, /proc → /host/proc).
+#     root 로 실행하지만 마운트가 읽기 전용이라 호스트 변경 불가.
+#   - privileged: false, 모든 capability drop, allowPrivilegeEscalation: false.
+#   - 셸을 열지 않고 고정 op allowlist 만 실행(agent.py).
+#
+# 이미지: 아래 image 를 대상 클러스터가 pull 할 수 있는 레지스트리 경로로 바꾸세요.
+#   (예: <레지스트리>/node-diag-agent:1.0.0). 빌드/푸시 방법은 node-diag-agent/README.md 참고.
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-diag-agent
+  namespace: monitoring
+  labels:
+    app: node-diag-agent
+spec:
+  selector:
+    matchLabels:
+      app: node-diag-agent
+  template:
+    metadata:
+      labels:
+        app: node-diag-agent
+    spec:
+      # /proc 로 전체 프로세스의 열린 파일(삭제-후-오픈)을 보기 위해 필요
+      hostPID: true
+      # 마스터 노드 포함 모든 노드에 배포
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: node-diag-agent
+          # 우리 레지스트리(호스트 10.0.2.122:5000)에 push 된 이미지.
+          # ↓ 대상 클러스터가 이 레지스트리에 도달 가능하고, 노드 컨테이너 런타임이
+          #   10.0.2.122:5000 을 insecure registry 로 신뢰해야 한다(HTTP).
+          #   k3s: /etc/rancher/k3s/registries.yaml 에 등록 (node_network_config 로 확인 가능).
+          image: 10.0.2.122:5000/node-diag-agent:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9101
+              name: diag
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: HOST_ROOT
+              value: /host/root
+            - name: HOST_PROC
+              value: /host/proc
+            - name: AGENT_PORT
+              value: "9101"
+          securityContext:
+            # root: du 로 root 소유 디렉터리 순회 + 다른 프로세스의 /proc/<pid>/fd 조회에 필요.
+            # 마운트가 전부 read-only 라 root 여도 호스트에 쓰기 불가.
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              # dmesg(kernel_messages) 가 kernel.dmesg_restrict=1 환경에서 커널 링버퍼를
+              # 읽으려면 필요. 읽기 전용 권한이며 이것 외에는 전부 drop 한다.
+              add: ["SYSLOG"]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9101
+            initialDelaySeconds: 3
+            periodSeconds: 20
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9101
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          volumeMounts:
+            - name: rootfs
+              mountPath: /host/root
+              readOnly: true
+              # 호스트의 하위 마운트(별도 파일시스템)까지 컨테이너에서 보이게 전파
+              mountPropagation: HostToContainer
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+      volumes:
+        - name: rootfs
+          hostPath:
+            path: /
+        - name: proc
+          hostPath:
+            path: /proc
