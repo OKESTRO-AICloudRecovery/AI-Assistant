@@ -60,6 +60,23 @@ receivers:
       - url: http://<n8n-host>/webhook/alert   # n8n AlertWebhook
         send_resolved: true                    # 해소(resolved) 알람도 전송`;
 
+  // Node-Diag 진단 에이전트 배포 — 각 노드에 DaemonSet 1개.
+  const nodeDiagApply = `# (1) 읽기 전용 RBAC — '클러스터 자동 가져오기' 안내대로 이미 적용했다면 생략 가능.
+#     (node-diag 접근용 pods/proxy 읽기 권한이 포함되어 있습니다.)
+sudo kubectl apply -f mcp-readonly-rbac.yaml
+
+# (2) 진단 에이전트 DaemonSet 배포 (모든 노드에 1개씩)
+sudo kubectl apply -f node-diag-agent.yaml
+
+# (3) 확인 — 노드 수만큼 Running 이어야 합니다.
+kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
+
+  // 사설(HTTP) 레지스트리에서 이미지를 받을 때: 각 노드가 그 레지스트리를 신뢰하도록.
+  const registriesYaml = `mirrors:
+  "<레지스트리:포트>":              # 예: 10.0.2.122:5000
+    endpoint:
+      - "http://<레지스트리:포트>"`;
+
   // 발생부터 WMS 저장까지의 전체 경로.
   const flowDiagram = `Prometheus 룰 / Loki ruler
       └─(발생)─> Alertmanager ─(webhook)─> n8n AlertWebhook
@@ -183,9 +200,48 @@ receivers:
         </ul>
       </section>
 
-      {/* 6. 동작 흐름 */}
+      {/* 6. Node-Diag 진단 에이전트 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">6. 이렇게 동작합니다</h2>
+        <h2 className="cluster-import__title">6. Node-Diag 진단 에이전트 (노드 직접 진단)</h2>
+        <p className="cluster-import__sub">
+          Prometheus/Loki/K8s API 는 알람의 <strong>증상</strong>은 주지만, 노드에서만 얻을 수 있는{" "}
+          <strong>원인</strong>은 못 줍니다 — 어느 디렉터리·파일이 디스크를 먹는지(<code>du</code>),
+          삭제됐지만 열려 있어 공간이 안 도는 파일, 커널 oom-killer 상세, 어느 <strong>프로세스</strong>가
+          CPU/메모리를 쓰는지, I/O 로 멈춘 프로세스, 이미지 pull 실패 시 노드의 DNS/레지스트리 설정 등.
+          이를 각 노드에서 <strong>읽기 전용</strong>으로 수집하는 진단 에이전트를 DaemonSet 으로 배포합니다.
+        </p>
+        <p className="cluster-import__field-hint">
+          Prometheus/Loki 와 달리 <strong>주소·포트를 따로 등록할 필요가 없습니다.</strong> 이미 등록한
+          K8s 접속정보를 재사용해, 알람의 <code>node</code> 라벨이 가리키는 노드의 에이전트를{" "}
+          <strong>Kubernetes API server 를 경유</strong>해 호출합니다(외부 포트·SSH 불필요).
+        </p>
+        <pre>{nodeDiagApply}</pre>
+        <p className="cluster-import__sub">
+          <strong>사설 레지스트리(HTTP)에서 이미지를 받는 경우</strong> — 에이전트 이미지가 퍼블릭
+          레지스트리에 있으면 이 단계는 필요 없습니다. 사설 레지스트리가 <strong>평문 HTTP</strong> 라면
+          각 노드의 컨테이너 런타임이 그 레지스트리를 신뢰해야 pull 됩니다. k3s 기준으로 모든 노드에서:
+        </p>
+        <pre>{registriesYaml}</pre>
+        <ul className="guide__list">
+          <li>
+            위 내용을 <code>/etc/rancher/k3s/registries.yaml</code> 로 저장합니다. 에이전트(워커) 노드는
+            이 디렉터리가 없을 수 있으니 <code>sudo mkdir -p /etc/rancher/k3s</code> 를 먼저 실행하세요.
+          </li>
+          <li>
+            적용하려면 노드 역할에 맞는 서비스를 재시작합니다 — <strong>서버 노드</strong>는{" "}
+            <code>sudo systemctl restart k3s</code>, <strong>워커 노드</strong>는{" "}
+            <code>sudo systemctl restart k3s-agent</code>.
+          </li>
+          <li>
+            이 파일(<code>registries.yaml</code>)은 뒤에 이미지 pull 문제를 진단할 때 에이전트가 읽어
+            보여주는 대상이기도 합니다.
+          </li>
+        </ul>
+      </section>
+
+      {/* 7. 동작 흐름 */}
+      <section className="cluster-import">
+        <h2 className="cluster-import__title">7. 이렇게 동작합니다</h2>
         <pre>{flowDiagram}</pre>
         <ol className="guide__list">
           <li>
@@ -207,9 +263,9 @@ receivers:
         </ol>
       </section>
 
-      {/* 7. 주의 */}
+      {/* 8. 주의 */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">7. 알아둘 점</h2>
+        <h2 className="cluster-import__title">8. 알아둘 점</h2>
         <ul className="guide__list">
           <li>
             <code>account</code> 라벨이 <strong>없는</strong> 알람도 깨지지 않습니다 — 기존처럼 노드

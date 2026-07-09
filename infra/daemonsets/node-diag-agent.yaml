@@ -45,7 +45,7 @@ spec:
           # ↓ 대상 클러스터가 이 레지스트리에 도달 가능하고, 노드 컨테이너 런타임이
           #   10.0.2.122:5000 을 insecure registry 로 신뢰해야 한다(HTTP).
           #   k3s: /etc/rancher/k3s/registries.yaml 에 등록 (node_network_config 로 확인 가능).
-          image: 10.0.2.122:5000/node-diag-agent:1.0.0
+          image: 10.0.2.122:5000/node-diag-agent:1.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9101
@@ -70,9 +70,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              # dmesg(kernel_messages) 가 kernel.dmesg_restrict=1 환경에서 커널 링버퍼를
-              # 읽으려면 필요. 읽기 전용 권한이며 이것 외에는 전부 drop 한다.
-              add: ["SYSLOG"]
+              add:
+                # root 라도 capability 를 전부 drop 하면 파일 권한(DAC)을 우회하지 못해
+                # 0700 디렉터리(/var/spool/rsyslog 등)에서 du 가 Permission denied 가 난다.
+                # DAC_READ_SEARCH 는 '읽기·탐색'만 우회(쓰기 우회 아님) → RO 마운트에서 안전.
+                - DAC_READ_SEARCH
+                # dmesg(kernel_messages) 가 kernel.dmesg_restrict=1 환경에서 커널 링버퍼를 읽기 위함.
+                - SYSLOG
           resources:
             requests:
               cpu: 20m
