@@ -180,5 +180,40 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # 노드 파일시스템 진단 MCP. k8s 접속정보를 재사용해 각 노드의 node-diag-agent 를
+  # API server proxy 로 호출한다(별도 backend 접속정보 불필요).
+  node-diag-mcp:
+    image: ${MCP_IMAGE:-localhost:5000/mcp-server:latest}
+    container_name: node-diag-mcp
+    hostname: node-diag-mcp
+    restart: unless-stopped
+    command: ["python3", "node_diag_mcp/server.py", "--http", "--port", "8084"]
+    depends_on:
+      db:
+        condition: service_healthy
+      prometheus-mcp:
+        condition: service_started
+    ports:
+      - "8084:8084"
+    env_file:
+      - .env
+    environment:
+      MCP_HTTP_HOST: "0.0.0.0"
+      # agent DaemonSet 이 배포된 위치/포트(매니페스트와 일치해야 함). 기본값이면 생략 가능.
+      NODE_DIAG_NAMESPACE: "monitoring"
+      NODE_DIAG_LABEL: "app=node-diag-agent"
+      NODE_DIAG_AGENT_PORT: "9101"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8084/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   pg_data:
