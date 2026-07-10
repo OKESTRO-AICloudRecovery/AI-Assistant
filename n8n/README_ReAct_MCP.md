@@ -61,10 +61,26 @@ const MCP_SERVERS = {
   prometheus: 'http://<mcp-host>:8081',
   loki:       'http://<mcp-host>:8082',
   k8s:        'http://<mcp-host>:8083',
+  node_diag:  'http://<mcp-host>:8084',   // 노드 파일시스템 진단 (df/du/inode/deleted)
 };
 ```
 
 MCP 서버 기동은 [`../mcp_server/README.md`](../mcp_server/README.md) 참고.
+
+> **Node-Diag 도구 활용.** 현재 alert rule 의 문제들은 Prometheus/Loki/k8s 로 '증상'은 잡아도
+> '원인'은 노드에서만 나옵니다. 알람별로 node_diag 가 메우는 공백:
+>
+> | Alert | node_diag 도구 |
+> |---|---|
+> | DiskAlmostFull | `filesystem_usage`→`disk_usage`(depth↑)→`largest_files`, df≠du 면 `open_deleted_files` |
+> | NodeHighCpu / NodeHighMemory | `process_usage`(by=cpu/mem) — 어느 프로세스인지 |
+> | PodOOMKilled / PodCrashLooping | `kernel_messages` — 커널 oom-killer·segfault |
+> | NodeNotReady / NodeDown | `kernel_messages` + `node_os_status`(load·D-state·PID) |
+> | PodImagePullError | `node_network_config` — DNS/레지스트리 런타임 설정 |
+>
+> node_diag 도구는 `cluster`/`account` 외에 **`node`(알람의 node 라벨)** 를 받습니다 — 어느
+> 노드인지 모르면 `list_diag_nodes` 로 목록을 먼저 확인합니다. agent(DaemonSet) 배포는
+> [`../node-diag-agent/README.md`](../node-diag-agent/README.md).
 
 ### 2. Credentials (기존과 동일하게 등록)
 - **`claude api key`** (httpHeaderAuth, `x-api-key`) — `Claude(ReAct)`, `Al Assistant(Verify)`

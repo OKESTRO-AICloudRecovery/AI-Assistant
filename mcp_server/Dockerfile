@@ -36,12 +36,12 @@ COPY . .
 # run_all.sh 실행 권한 보장
 RUN chmod +x run_all.sh
 
-# 포트: 8081 Prometheus / 8082 Loki / 8083 Kubernetes
-EXPOSE 8081 8082 8083
+# 포트: 8081 Prometheus / 8082 Loki / 8083 Kubernetes / 8084 Node-Diag
+EXPOSE 8081 8082 8083 8084
 
 # 모든 인터페이스에서 수신 (컨테이너 외부 노출용)
 ENV MCP_HTTP_HOST=0.0.0.0 \
     PYTHON=python3
 
-# 3개 서버 동시 기동 (하나라도 죽으면 전체 종료 → restart 정책이 재기동)
+# 4개 서버 동시 기동 (하나라도 죽으면 전체 종료 → restart 정책이 재기동)
 CMD ["./run_all.sh"]

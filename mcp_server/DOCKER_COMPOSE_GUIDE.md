@@ -1,6 +1,6 @@
 # MCP 서버 Docker Compose 세팅 & 운영 가이드 (멀티테넌트)
 
-Prometheus / Loki / Kubernetes 3개 MCP 서버를 **서버별 컨테이너 3개**로 띄우고 운영하는
+Prometheus / Loki / Kubernetes / Node-Diag 4개 MCP 서버를 **서버별 컨테이너 4개**로 띄우고 운영하는
 방법을 정리한다. n8n(ReAct Agent)이 이 서버들의 Tool을 호출한다.
 
 이 MCP 배포 하나로 **여러 고객사의 클러스터**를 다룬다. tool 호출 시 받은 `cluster` 인자로
@@ -10,6 +10,7 @@ WMS DB(`nodes` 테이블)에서 그 고객사의 접속정보(K8s/Prometheus/Lok
                          ┌─ prometheus-mcp :8081 ─┐
  n8n ─(cluster=고객사)─▶  │  loki-mcp       :8082  │
                          │  k8s-mcp        :8083  │
+                         │  node-diag-mcp  :8084  │
                          └───────────┬────────────┘
                                      ▼  cluster 로 접속정보 조회 + 복호화
                               WMS PostgreSQL (nodes.metadata, AES-256-GCM)
@@ -92,11 +93,11 @@ docker buildx build \
 # 위에서 만든 mcp-server:latest 이미지를 그대로 실행 (compose 는 빌드하지 않음)
 docker compose up -d
 
-# 상태 확인 (3개 컨테이너 모두 healthy 가 될 때까지 약 15~30초)
+# 상태 확인 (4개 컨테이너 모두 healthy 가 될 때까지 약 15~30초)
 docker compose ps
 ```
 
-`prometheus-mcp` / `loki-mcp` / `k8s-mcp` 세 컨테이너의 `STATUS` 가 모두
+`prometheus-mcp` / `loki-mcp` / `k8s-mcp` / `node-diag-mcp` 네 컨테이너의 `STATUS` 가 모두
 `Up (healthy)` 가 되면 정상이다.
 
 > `docker compose up -d --build` 를 쓰면 compose 가 **빌드 머신 아키텍처**로 빌드하므로,
@@ -120,6 +121,7 @@ docker load < mcp-server.tar.gz && docker compose up -d
 curl http://localhost:8081/health   # Prometheus MCP
 curl http://localhost:8082/health   # Loki MCP
 curl http://localhost:8083/health   # Kubernetes MCP
+curl http://localhost:8084/health   # Node-Diag MCP
 ```
 
 각 응답에 `"status": "ok"` 와 등록된 `tools` 목록이 나오면 서버는 정상이다.
@@ -186,10 +188,12 @@ n8n 의 MCP Client(HTTP transport) 노드에서 아래 주소를 사용하고, t
 | Prometheus | `http://prometheus-mcp:8081` | `http://<MCP호스트IP>:8081` |
 | Loki | `http://loki-mcp:8082` | `http://<MCP호스트IP>:8082` |
 | Kubernetes | `http://k8s-mcp:8083` | `http://<MCP호스트IP>:8083` |
+| Node-Diag | `http://node-diag-mcp:8084` | `http://<MCP호스트IP>:8084` |
 
 - `cluster` 인자에는 **알람 페이로드의 `cluster` 라벨**을 그대로 전달하면 된다 (WMS 등록 이름과 동일).
+- Node-Diag tool 은 추가로 **`node`(알람의 node 라벨)** 를 받는다. agent(DaemonSet) 배포는 [node-diag-agent/README.md](../node-diag-agent/README.md) 참고.
 - 같은 네트워크로 붙이려면 n8n 컨테이너를 이 compose 에 합치거나 외부 네트워크를 공유한다.
-- 외부 호스트라면 MCP 호스트의 방화벽/보안그룹에서 `8081-8083` 인바운드를 **n8n IP 에 한해** 허용한다.
+- 외부 호스트라면 MCP 호스트의 방화벽/보안그룹에서 `8081-8084` 인바운드를 **n8n IP 에 한해** 허용한다.
 
 ---
 
@@ -221,13 +225,13 @@ docker compose exec prometheus-mcp python3 -c "import os;print(os.environ.get('D
 - compose 가 `env_file: .env` 를 요구한다. `cp .env.example .env` 를 먼저 수행.
 
 ### 포트 충돌
-- 8081~8083 이 이미 쓰이면 `docker-compose.yml` 의 `ports` **좌측** 값을 변경(예: `"18081:8081"`).
+- 8081~8084 가 이미 쓰이면 `docker-compose.yml` 의 `ports` **좌측** 값을 변경(예: `"18081:8081"`).
 
 ---
 
 ## 7. 보안 권장 사항
 
-- MCP 포트(8081-8083)는 인증이 없다. **외부에 직접 노출하지 말고** n8n IP 로만 접근을 제한한다.
+- MCP 포트(8081-8084)는 인증이 없다. **외부에 직접 노출하지 말고** n8n IP 로만 접근을 제한한다.
 - MCP 의 DB 계정은 **`nodes` 테이블 read 전용**으로 최소화한다.
 - `CLUSTER_SECRET_KEY` 는 고객사 토큰을 복호화하는 키다. WMS 와 동일 값이며, 유출 시 모든 고객사
   자격증명이 위험하므로 시크릿 매니저/`.env` 권한 관리에 주의한다.

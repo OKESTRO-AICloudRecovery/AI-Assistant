@@ -30,14 +30,18 @@ mcp_server/
 ├── loki_mcp/server.py       # Loki MCP (포트 8082)
 ├── k8s_mcp/server.py        # Kubernetes MCP, read-only (포트 8083)
 ├── k8s_mcp/kubeconfig.py    # 고객사 접속정보 → 임시 kubeconfig 생성
-# ※ 마스터에서 실행하는 K8s 매니페스트/스크립트는 infra/rbac/ 로 이동:
-#     infra/rbac/mcp-readonly-rbac.yaml  (읽기 전용 RBAC)
-#     infra/rbac/make-kubeconfig.sh      (읽기 전용 kubeconfig 생성)
+├── node_diag_mcp/server.py  # Node-Diag MCP, read-only (포트 8084)
+├── node_diag_mcp/nodeagent.py # 노드별 진단 agent 를 API server proxy 로 호출
+# ※ 마스터에서 실행하는 K8s 매니페스트/스크립트는 infra/ 로 이동:
+#     infra/rbac/mcp-readonly-rbac.yaml       (읽기 전용 RBAC + pods/proxy)
+#     infra/rbac/make-kubeconfig.sh           (읽기 전용 kubeconfig 생성)
+#     infra/daemonsets/node-diag-agent.yaml   (노드 진단 agent DaemonSet)
+#   노드에 배포하는 진단 모듈(agent) "이미지"는 repo 루트 node-diag-agent/ 에 있음.
 #   이 mcp_server 폴더는 MCP 서버 "이미지"만 담당(빌드→레지스트리→compose 로 컨테이너 기동).
 ├── Dockerfile               # amd64 멀티아키 빌드 (kubectl + pip 의존성 포함)
-├── docker-compose.yml       # 서버별 컨테이너 3개
+├── docker-compose.yml       # 서버별 컨테이너 4개
 ├── requirements.txt         # cryptography, psycopg
-├── run_all.sh               # (로컬/단일 컨테이너) 3종 동시 기동 헬퍼
+├── run_all.sh               # (로컬/단일 컨테이너) 4종 동시 기동 헬퍼
 ├── .env.example             # 환경변수 템플릿 (DATABASE_URL, CLUSTER_SECRET_KEY)
 ├── DOCKER_COMPOSE_GUIDE.md  # Compose 세팅 & 운영 가이드
 └── README.md
@@ -54,6 +58,25 @@ mcp_server/
 | Prometheus MCP | 8081 | `get_firing_alerts`, `query_metric`, `query_metric_range`, `get_alert_rules`, `get_target_health` | 감지·분석·검증 |
 | Loki MCP | 8082 | `query_logs`, `search_error_logs`, `get_log_labels`, `get_log_context` | 원인 분석 |
 | Kubernetes MCP | 8083 | `list_pods`, `get_pod_logs`, `describe_resource`, `get_node_status`, `get_events` | 원인 분석(읽기 전용) |
+| Node-Diag MCP | 8084 | `list_diag_nodes`, `filesystem_usage`, `disk_usage`, `largest_files`, `open_deleted_files`, `process_usage`, `kernel_messages`, `node_os_status`, `node_network_config` | 원인 분석(노드 OS·파일시스템, 읽기 전용) |
+
+> **Node-Diag MCP 는 왜 필요한가.** Prometheus/Loki/K8s API 는 알람의 '증상'은 주지만,
+> **노드에서만 얻을 수 있는 '원인'** 은 못 줍니다. 현재 alert rule 기준으로 각 tool 이 메우는 공백:
+>
+> | Alert | Prom/Loki/k8s 가 주는 것 | Node-Diag 가 추가로 주는 것 |
+> |---|---|---|
+> | `DiskAlmostFull` | 마운트 사용률% | 어느 디렉터리·파일(`disk_usage`/`largest_files`), inode(`filesystem_usage`), 삭제-후-오픈(`open_deleted_files`) |
+> | `NodeHighCpu`/`NodeHighMemory` | 노드 총사용률 | **어느 프로세스**가 소모(`process_usage` by=cpu/mem) |
+> | `PodOOMKilled` | OOMKilled 사실 | 커널 oom-killer 상세(`kernel_messages`) |
+> | `NodeNotReady`/`NodeDown` | k8s 가 본 상태 | dmesg(`kernel_messages`), load·D-state·PID 고갈(`node_os_status`) |
+> | `PodCrashLooping` | 재시작수·로그 | 커널 레벨 segfault/OOM(`kernel_messages`) |
+> | `PodImagePullError` | 이벤트 메시지 | 노드 DNS/hosts/레지스트리 런타임 설정(`node_network_config`) |
+> | `PvcAlmostFull` | PVC 사용률 | PV 마운트 경로 du/inode(`disk_usage`/`filesystem_usage`) |
+>
+> Node-Diag MCP 는 각 노드에 배포된 **read-only 진단 agent(DaemonSet)** 를 **Kubernetes API server
+> 의 pods/proxy 로 경유 호출**합니다. SSH·NodePort·노드 IP 인벤토리가 필요 없고, 인증은 기존
+> read-only kubeconfig 를 재사용합니다. 모든 tool 은 `cluster`(+`account`) 외에 **`node`(알람의 node
+> 라벨)** 를 받습니다. agent 이미지/배포는 [node-diag-agent/README.md](../node-diag-agent/README.md).
 
 ---
 
