@@ -17,4 +17,4 @@ spec:
   delay:
     latency: '3s'
     jitter: '1s'
-  duration: 8m             # 자동 복구
+  duration: 20m            # 5분+ 관찰과 파이프라인 왕복 동안 장애가 유지되도록 넉넉히
