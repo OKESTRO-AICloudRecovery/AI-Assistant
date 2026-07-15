@@ -1,0 +1,23 @@
+# ④ 파드 churn (반복적 급사)  (before 감지 X / after 감지 O)  ← 마이그레이션 이득
+# 원리: 90초마다 파드 하나를 kill → ReplicaSet 이 즉시 재생성.
+#       복구가 빨라 available < spec 상태가 순간뿐 → DeploymentReplicasMismatch
+#       (for 5m)의 임계를 못 넘음 → before 침묵.
+#       그러나 K8s 는 매 사이클 Killing/SuccessfulCreate 이벤트를 남김
+#       → K8s 이벤트 기반 after 로는 포착 가능.
+# 주의: Schedule 은 삭제 전까지 계속 도므로 관찰 후 delete 할 것.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: f4-podkill-churn
+  namespace: default
+spec:
+  schedule: '@every 90s'
+  concurrencyPolicy: Forbid
+  historyLimit: 5
+  type: PodChaos
+  podChaos:
+    action: pod-kill
+    mode: one
+    selector:
+      namespaces: [default]
+      labelSelectors: { app: chaos-victim }

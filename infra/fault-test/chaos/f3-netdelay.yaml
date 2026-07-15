@@ -1,0 +1,20 @@
+# ③ 네트워크 지연 (천장)  (before 감지 X / after 감지 X)
+# 원리: victim netns 에 tc netem 으로 3초 지연 주입.
+# 기대: 어떤 alert 규칙도 지연을 보지 않음 + probe 도 없음
+#       → 5분 넘게 지켜봐도 신규 alert "없음"(관측 사각지대).
+#       K8s 이벤트로도 안 잡히므로 after 로 전환해도 여전히 미검출(천장).
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: f3-netdelay
+  namespace: default
+spec:
+  action: delay
+  mode: all
+  selector:
+    namespaces: [default]
+    labelSelectors: { app: chaos-victim }
+  delay:
+    latency: '3s'
+    jitter: '1s'
+  duration: 8m             # 자동 복구
