@@ -1,0 +1,20 @@
+# ① OOMKilled  (before 감지 O / after 감지 O)
+# 원리: stress-ng 가 victim cgroup 에 256MB 를 점유 시도 → limit(128Mi) 초과
+#       → 커널 OOM killer 발동 → 컨테이너 종료.
+# 기대: ~1분 내 PodOOMKilled(for 1m) 발화, 원인 라벨 "정확".
+#       node-diag /kmsg 에 oom-killer 로그.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: f1-oom
+  namespace: default
+spec:
+  mode: one
+  selector:
+    namespaces: [default]
+    labelSelectors: { app: chaos-victim }
+  stressors:
+    memory:
+      workers: 1
+      size: 256MB          # limit 128Mi 초과 → cgroup OOM
+  duration: 2m             # 관찰 후 자동 복구
