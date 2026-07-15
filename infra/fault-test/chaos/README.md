@@ -51,7 +51,7 @@ kubectl apply -f f1-oom.yaml            # ~1분 뒤 PodOOMKilled 확인
 kubectl apply -f f2-crashloop.yaml      # ~2~3분 뒤 PodCrashLooping 확인
 kubectl -n default delete schedule f2-crashloop
 
-# ③ 네트워크 — 5분 넘게 봐도 신규 alert 없음(사각지대) 확인, 8분 뒤 자동 복구
+# ③ 네트워크 — 5분 넘게 봐도 신규 alert 없음(사각지대) 확인, 20분 뒤 자동 복구
 kubectl apply -f f3-netdelay.yaml
 
 # ④ churn — 파드 이름/AGE 계속 리셋, 이벤트에 Killing/Created 반복,

@@ -17,4 +17,4 @@ spec:
     memory:
       workers: 1
       size: 256MB          # limit 128Mi 초과 → cgroup OOM
-  duration: 2m             # 관찰 후 자동 복구
+  duration: 20m            # 조치(발화→진단→승인→SAM)가 도착할 때까지 장애가 살아있도록 넉넉히
