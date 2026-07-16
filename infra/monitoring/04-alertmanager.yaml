@@ -10,7 +10,7 @@ data:
 
     route:
       receiver: default
-      group_by: [alertname, namespace, pod, instance]
+      group_by: [alertname, namespace, workload_type, workload, instance]
       group_wait: 30s
       group_interval: 2m
       repeat_interval: 4h
