@@ -353,7 +353,7 @@ function buildSeedNodes(): SeedNode[] {
     });
   }
 
-  // ── 실제 운영 페이로드용 호스트 (company-k3s 클러스터 + k3s-master / k3s-worker-svc) ──
+  // ── 실제 운영 페이로드용 호스트 (company-k3s 클러스터 + k3s-master / k3s-worker-svc / k3s-worker-mnt) ──
   // DiskAlmostFull / PodNotReady / PodCrashLooping / LogPanicDetected 같은 알람의
   // instance / node / targetHost / internal_ip 라벨과 매칭됨.
   nodes.push({
@@ -361,14 +361,21 @@ function buildSeedNodes(): SeedNode[] {
     name: "k3s-master",
     group: "company-k3s",
     hostname: "k3s-master",
-    ip: "10.0.2.121",
+    ip: "10.0.2.42",
   });
   nodes.push({
     kind: "host",
     name: "k3s-worker-svc",
     group: "company-k3s",
     hostname: "k3s-worker-svc",
-    ip: "10.0.2.41",
+    ip: "10.0.2.44",
+  });
+  nodes.push({
+    kind: "host",
+    name: "k3s-worker-mnt",
+    group: "company-k3s",
+    hostname: "k3s-worker-mnt",
+    ip: "10.0.2.43",
   });
 
   // ── Cluster 6 ─────────────────────────────────────────────
