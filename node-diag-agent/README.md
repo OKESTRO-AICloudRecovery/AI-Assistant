@@ -43,11 +43,11 @@ agent 는 아래를 **읽기 전용**으로 수행해 JSON 으로 돌려줍니�
 
 ## 1) 이미지 빌드 & 레지스트리 푸시
 
-레지스트리(`registry:2`)는 호스트 **10.0.2.122:5000** 에서 평문 HTTP 로 뜹니다.
+레지스트리(`registry:2`)는 호스트 **10.0.2.41:5000** 에서 평문 HTTP 로 뜹니다.
 
-> ⚠️ 이 레지스트리는 HTTP(비-TLS)입니다. push 하는 Mac 의 Docker 는 `10.0.2.122:5000` 을
+> ⚠️ 이 레지스트리는 HTTP(비-TLS)입니다. push 하는 Mac 의 Docker 는 `10.0.2.41:5000` 을
 > **insecure registry** 로 신뢰해야 합니다 (Docker Desktop → Settings → Docker Engine 의
-> `"insecure-registries": ["10.0.2.122:5000"]`, 저장 후 재시작).
+> `"insecure-registries": ["10.0.2.41:5000"]`, 저장 후 재시작).
 >
 > 또한 buildx **container 드라이버**는 이 데몬 설정을 물려받지 못해 `--push` 가 HTTP 레지스트리에
 > 실패합니다. 그래서 `--load`(로컬 적재) 후 `docker push`(데몬 경유) 순서로 올립니다.
@@ -55,13 +55,17 @@ agent 는 아래를 **읽기 전용**으로 수행해 JSON 으로 돌려줍니�
 ```bash
 cd node-diag-agent
 
-# amd64 노드용: 로컬 적재 후 데몬으로 push
+# amd64 노드용: 로컬 적재 후 데몬으로 push. 버전 태그 + latest 를 함께 올린다.
+# (latest 만 있고 버전 태그가 없으면 롤백이 안 되고, 버전만 있고 latest 가 없으면
+#  latest 를 참조하는 매니페스트가 pull 에 실패한다.)
 docker buildx build --platform linux/amd64 \
-  -t 10.0.2.122:5000/node-diag-agent:1.0.0 --load .
-docker push 10.0.2.122:5000/node-diag-agent:1.0.0
+  -t 10.0.2.41:5000/node-diag-agent:1.0.2 \
+  -t 10.0.2.41:5000/node-diag-agent:latest --load .
+docker push 10.0.2.41:5000/node-diag-agent:1.0.2
+docker push 10.0.2.41:5000/node-diag-agent:latest
 
-# 확인
-curl -s http://10.0.2.122:5000/v2/node-diag-agent/tags/list
+# 확인 (현재: 1.0.2, latest)
+curl -s http://10.0.2.41:5000/v2/node-diag-agent/tags/list
 ```
 
 > arm64(k3s/라즈베리파이) 노드가 섞여 있으면 각 아키텍처로 빌드해 같은 태그로 push 하거나,
@@ -69,23 +73,55 @@ curl -s http://10.0.2.122:5000/v2/node-diag-agent/tags/list
 
 ## 2) 대상 클러스터에 배포 (연동 절차)
 
-마스터 노드에서 순서대로 apply 합니다.
+### a. (필수·선행) 모든 노드에 insecure registry 등록
+
+이 DaemonSet 은 `tolerations: operator: Exists` 라 **master(control-plane) 포함 전 노드**에
+파드가 뜬다. 각 노드의 컨테이너 런타임이 `10.0.2.41:5000`(평문 HTTP)을 신뢰하지 않으면
+그 노드의 파드가 `ImagePullBackOff` 로 실패한다. k3s 는 containerd 라 docker 설정이 아니라
+**`/etc/rancher/k3s/registries.yaml`** 로 등록한다.
+
+**master / worker-mnt / worker-svc 모두**에서(경로가 root 소유라 sudo 필요):
 
 ```bash
-# a. 읽기 전용 RBAC (기존 것에 pods/proxy 권한이 추가돼 있음)
+sudo mkdir -p /etc/rancher/k3s
+sudo tee /etc/rancher/k3s/registries.yaml >/dev/null <<'EOF'
+mirrors:
+  "10.0.2.41:5000":
+    endpoint:
+      - "http://10.0.2.41:5000"     # http:// 명시가 핵심(평문 HTTP)
+configs:
+  "10.0.2.41:5000":
+    tls:
+      insecure_skip_verify: true
+EOF
+```
+
+그리고 **그 노드에서 active 인 유닛**을 재시작해 설정을 반영한다
+(어느 쪽인지는 `systemctl status k3s` / `systemctl status k3s-agent` 로 확인):
+
+```bash
+sudo systemctl restart k3s          # master(server) 노드
+sudo systemctl restart k3s-agent    # worker(agent) 노드
+```
+
+> master 에서 `k3s` restart 는 control-plane API 를 수 초 끊는다(워크로드는 유지). 노드별 순차 진행 권장.
+
+노드별 pull 검증:
+```bash
+sudo k3s crictl pull 10.0.2.41:5000/node-diag-agent:1.0.2
+```
+(전체 절차·RKE2/Rancher 변형은 [infra/README.md](../infra/README.md) 참고)
+
+### b. master 에서 매니페스트 apply
+
+```bash
+# 읽기 전용 RBAC (pods/proxy 권한 포함)
 sudo kubectl apply -f infra/rbac/mcp-readonly-rbac.yaml
 
-# b. (노드가 10.0.2.122:5000 을 insecure registry 로 신뢰하도록) — k3s 예시
-#    /etc/rancher/k3s/registries.yaml 에 아래를 넣고 sudo systemctl restart k3s
-#      mirrors:
-#        "10.0.2.122:5000":
-#          endpoint: ["http://10.0.2.122:5000"]
-#    (이 파일이 곧 node_network_config 가 읽어 이미지 pull 문제를 진단하는 대상)
-
-# c. 진단 agent DaemonSet (매니페스트 image 는 10.0.2.122:5000/node-diag-agent:1.0.0)
+# 진단 agent DaemonSet (매니페스트 image = 10.0.2.41:5000/node-diag-agent:1.0.2)
 sudo kubectl apply -f infra/daemonsets/node-diag-agent.yaml
 
-# d. 확인 (노드 수만큼 Running 이어야 함)
+# 확인 (노드 수만큼 Running. ImagePullBackOff 면 그 노드의 a 단계 누락)
 kubectl -n monitoring get pods -l app=node-diag-agent -o wide
 ```
 
