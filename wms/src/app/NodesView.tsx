@@ -441,6 +441,7 @@ function ClusterCard({
   const tokenSaved = !!syncNode;
   const [syncing, setSyncing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [savingGroup, setSavingGroup] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   async function onResync(nodeId: number) {
@@ -522,6 +523,45 @@ function ClusterCard({
       setSyncMsg(e instanceof Error ? e.message : "삭제 실패");
     } finally {
       setDeleting(false);
+    }
+  }
+
+  // 플랫폼 카드의 그룹 라벨 클릭 → 그 카드에 속한 노드들의 group 을 한 번에 지정한다.
+  // (자동 가져오기로 "(미분류)" 로 들어온 노드를 홈에서 바로 분류하기 위함)
+  // bulk-update API 는 없으므로 기존 PATCH /api/nodes/[id] 를 노드별로 호출한다.
+  async function runSetGroup(ids: number[], currentGroup: string | null) {
+    const input = window.prompt(
+      `이 카드 ${ids.length}개 항목의 그룹 이름을 입력하세요. (비우면 미분류)`,
+      currentGroup ?? "",
+    );
+    if (input == null) return; // 취소
+    const nextGroup = input.trim() === "" ? null : input.trim();
+    if (nextGroup === (currentGroup ?? null)) return; // 변경 없음
+    setSavingGroup(true);
+    setSyncMsg(null);
+    try {
+      const results = await Promise.all(
+        ids.map((id) =>
+          fetch(`/api/nodes/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ group: nextGroup }),
+          }),
+        ),
+      );
+      const failed = results.filter((r) => !r.ok).length;
+      if (failed > 0) {
+        setSyncMsg(
+          `그룹 설정 일부 실패 · ${ids.length - failed}/${ids.length}건 반영`,
+        );
+      } else {
+        setSyncMsg(`그룹 설정됨 · ${nextGroup ?? "(미분류)"} · ${ids.length}건`);
+      }
+      router.refresh();
+    } catch (e) {
+      setSyncMsg(e instanceof Error ? e.message : "그룹 설정 실패");
+    } finally {
+      setSavingGroup(false);
     }
   }
 
@@ -655,7 +695,8 @@ function ClusterCard({
                   onSelectNode={onSelectNode}
                   onHoverNode={onHoverNode}
                   onDeleteNodes={(ids, msg) => runDelete({ ids }, msg)}
-                  busy={deleting || syncing}
+                  onSetGroup={(ids, cur) => runSetGroup(ids, cur)}
+                  busy={deleting || syncing || savingGroup}
                 />
               )}
               {group.hosts.length > 0 && (
@@ -667,7 +708,8 @@ function ClusterCard({
                   onSelectNode={onSelectNode}
                   onHoverNode={onHoverNode}
                   onDeleteNodes={(ids, msg) => runDelete({ ids }, msg)}
-                  busy={deleting || syncing}
+                  onSetGroup={(ids, cur) => runSetGroup(ids, cur)}
+                  busy={deleting || syncing || savingGroup}
                 />
               )}
               {WORKLOAD_KINDS.map((kind) => {
@@ -683,7 +725,8 @@ function ClusterCard({
                     onSelectNode={onSelectNode}
                     onHoverNode={onHoverNode}
                     onDeleteNodes={(ids, msg) => runDelete({ ids }, msg)}
-                    busy={deleting || syncing}
+                    onSetGroup={(ids, cur) => runSetGroup(ids, cur)}
+                    busy={deleting || syncing || savingGroup}
                   />
                 );
               })}
@@ -704,6 +747,7 @@ function ClusterSubSection({
   onSelectNode,
   onHoverNode,
   onDeleteNodes,
+  onSetGroup,
   busy,
 }: {
   kind: NodeKind;
@@ -713,6 +757,7 @@ function ClusterSubSection({
   onSelectNode: (id: number) => void;
   onHoverNode: (id: number | null) => void;
   onDeleteNodes: (ids: number[], confirmMsg: string) => void;
+  onSetGroup: (ids: number[], currentGroup: string | null) => void;
   busy: boolean;
 }) {
   // group(라벨) 별로 묶어 platform 카드로 보여준다 — 기존 NodesView 의 플랫폼 렌더 활용.
@@ -741,6 +786,7 @@ function ClusterSubSection({
             onSelect={onSelectNode}
             onHover={onHoverNode}
             onDeleteNodes={onDeleteNodes}
+            onSetGroup={onSetGroup}
             busy={busy}
           />
         ))}
@@ -803,6 +849,7 @@ function PlatformBlock({
   onSelect,
   onHover,
   onDeleteNodes,
+  onSetGroup,
   busy,
 }: {
   platform: Platform;
@@ -811,6 +858,7 @@ function PlatformBlock({
   onSelect: (id: number) => void;
   onHover: (id: number | null) => void;
   onDeleteNodes: (ids: number[], confirmMsg: string) => void;
+  onSetGroup: (ids: number[], currentGroup: string | null) => void;
   busy: boolean;
 }) {
   const total = platform.nodes.length;
@@ -852,12 +900,22 @@ function PlatformBlock({
     <div className="iso-platform">
       <div className="iso-platform__head">
         <span className="iso-platform__kind">{NODE_KIND_LABEL[platform.kind]}</span>
-        <span
-          className="iso-platform__label"
+        <button
+          type="button"
+          className="iso-platform__label iso-platform__label--btn"
           style={{ background: labelColor.bg, color: labelColor.fg }}
+          onClick={() =>
+            onSetGroup(
+              platform.nodes.map((n) => n.id),
+              platform.group,
+            )
+          }
+          disabled={busy}
+          title="클릭해 이 카드의 그룹을 설정"
+          aria-label={`이 ${NODE_KIND_LABEL[platform.kind]} 카드의 그룹 설정 (현재: ${labelText})`}
         >
           {labelText}
-        </span>
+        </button>
         <span className="iso-platform__count">{platform.nodes.length}</span>
         <button
           type="button"

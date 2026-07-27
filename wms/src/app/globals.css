@@ -1973,6 +1973,29 @@ a.back:hover {
     inset 0 -2px 0 rgba(0, 0, 0, 0.1),
     0 1px 2px rgba(15, 23, 42, 0.18);
 }
+/* 그룹 라벨을 클릭하면 그 카드 노드들의 그룹을 지정할 수 있다(자동 가져오기 후 미분류 분류용). */
+.iso-platform__label--btn {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 0.15s ease, transform 0.05s ease;
+}
+.iso-platform__label--btn::after {
+  content: " ✎";
+  opacity: 0.65;
+  font-weight: 400;
+}
+.iso-platform__label--btn:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+.iso-platform__label--btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.iso-platform__label--btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .iso-platform__count {
   margin-left: auto;
   font-size: 11px;
