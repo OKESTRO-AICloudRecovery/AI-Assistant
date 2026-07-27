@@ -320,7 +320,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://10.0.2.122:3000/api/alerts/resolved",
+        "url": "http://10.0.2.41:3000/api/alerts/resolved",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpBearerAuth",
         "sendHeaders": true,
@@ -355,7 +355,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "=http://10.0.2.122:3000/api/alerts/plan",
+        "url": "=http://10.0.2.41:3000/api/alerts/plan",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpBearerAuth",
         "sendHeaders": true,
@@ -398,7 +398,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://10.0.2.122:9100/api/routing",
+        "url": "http://10.0.2.41:9100/api/routing",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpBearerAuth",
         "sendHeaders": true,
