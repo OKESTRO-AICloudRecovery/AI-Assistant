@@ -1,0 +1,39 @@
+# Chaos Dashboard 로그인용 ServiceAccount + 권한.
+# Chaos Dashboard 는 토큰(RBAC) 기반 로그인을 요구한다. 아래 SA 의 토큰으로 로그인한다.
+#
+# 이 계정은 "클러스터 전역 관리자" 수준: 모든 네임스페이스의 Chaos 실험을 보고/실행/삭제할 수 있다.
+# f1~f4 실험 대상이 default 네임스페이스이고 Chaos 컴포넌트는 chaos-mesh 네임스페이스라
+# 두 네임스페이스를 모두 다루려면 클러스터 스코프가 편하다.
+# (읽기 전용만 원하면 chaos-mesh.org 리소스의 verbs 를 ["get","list","watch"] 로 줄인다.)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: chaos-dashboard-manager
+  namespace: chaos-mesh
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: chaos-dashboard-manager
+rules:
+  # Dashboard 가 네임스페이스/파드 목록을 표시하는 데 필요
+  - apiGroups: [""]
+    resources: ["namespaces", "pods"]
+    verbs: ["get", "list", "watch"]
+  # Chaos 실험 CRD 전체에 대한 조회/실행/삭제 권한
+  - apiGroups: ["chaos-mesh.org"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: chaos-dashboard-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: chaos-dashboard-manager
+subjects:
+  - kind: ServiceAccount
+    name: chaos-dashboard-manager
+    namespace: chaos-mesh
