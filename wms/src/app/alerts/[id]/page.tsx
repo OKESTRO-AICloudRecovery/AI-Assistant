@@ -139,6 +139,13 @@ export default async function AlertShow({
                     <dd>{alert.category}</dd>
                   </div>
                 )}
+                {alert.fingerprint && (
+                  <div className="kv__row">
+                    {/* firing 저장 ↔ resolved 매칭 키. raw Alertmanager fingerprint 또는 grp:<groupKey해시>. */}
+                    <dt>fingerprint</dt>
+                    <dd><code>{alert.fingerprint}</code></dd>
+                  </div>
+                )}
               </dl>
             </div>
 
