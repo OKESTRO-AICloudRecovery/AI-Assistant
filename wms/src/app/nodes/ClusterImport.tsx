@@ -711,14 +711,21 @@ kubectl -n kube-system create token wms-reader --duration=8760h`}
             <code>-----BEGIN CERTIFICATE-----</code> PEM 으로 decode 해 붙여도 OK.
           </p>
           <CodeBlock
-            label="한 줄 추출 (base64 그대로)"
-            code={`grep certificate-authority-data ~/.kube/config | awk '{print $2}'`}
+            label="한 줄 추출 (base64 그대로) — k3s"
+            code={`sudo grep certificate-authority-data /etc/rancher/k3s/k3s.yaml | awk '{print $2}'`}
           />
           <CodeBlock
-            label="PEM 으로 보고 싶다면"
-            code={`grep certificate-authority-data ~/.kube/config \\
+            label="PEM 으로 보고 싶다면 — k3s"
+            code={`sudo grep certificate-authority-data /etc/rancher/k3s/k3s.yaml \\
   | awk '{print $2}' | base64 -d`}
           />
+          <p className="cluster-import__step-note">
+            <strong>경로 주의.</strong> 위는 k3s(<code>/etc/rancher/k3s/k3s.yaml</code>, root 소유라 <code>sudo</code>).
+            표준 kubeadm 이면 <code>~/.kube/config</code> 를 쓰세요(sudo 불필요):{" "}
+            <code>{`grep certificate-authority-data ~/.kube/config | awk '{print $2}'`}</code>.
+            혹시 값이 비어 나오면 CA 가 파일 경로로 저장된 것이니{" "}
+            <code>sudo base64 -w0 /var/lib/rancher/k3s/server/tls/server-ca.crt</code> 로 뽑으면 됩니다.
+          </p>
           <p className="cluster-import__step-note">
             사내망/테스트라 CA 가 번거롭다면 폼의 <em>&quot;TLS 인증서 검증 건너뛰기&quot;</em> 체크박스를 켜도 됩니다.
             대신 중간자 공격 위험이 있어 운영에선 권장하지 않습니다.

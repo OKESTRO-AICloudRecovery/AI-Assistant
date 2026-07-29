@@ -102,7 +102,7 @@ export const config = {
 
   // k8s 타입 → k3s 마스터 노드로 위임(SSH + kubectl)할 때 사용하는 설정
   k3s: {
-    masterHost: optional("K3S_MASTER_HOST", "10.0.2.40"),
+    masterHost: optional("K3S_MASTER_HOST", "10.0.2.42"),
     sshUser: optional("K3S_SSH_USER", "hm"),
     sshPort: optionalNumber("K3S_SSH_PORT", 22),
 
