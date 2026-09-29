@@ -26,7 +26,7 @@ LLM 만 로컬에 배포한 sLLM(GPU 서버의 vLLM + Llama 3.1)으로 바꿔야
 
 사용 (기존 환경 + GPU 서버):
   python3 make-cert-workflow.py --in ../../n8n/AI_Assistant_ReAct_MCP.json --out cert-sllm-workflow.json \\
-      --keep-addresses --llm-url http://<GPU 서버>:8000/v1/chat/completions --model llama-3.1-8b-instruct
+      --keep-addresses --llm-url http://10.0.1.116:8000/v1/chat/completions --model llama-3.1-8b-instruct
 """
 
 import argparse
