@@ -142,7 +142,14 @@ export async function POST(
           commonAnnotations: annotations,
           externalURL: "",
           version: "4",
-          groupKey: `${alert.id}/{alertname=\"${alert.name}\"}`,
+          // groupKey 는 일부러 싣지 않는다.
+          //  - n8n(ReActRecreateInit / Resolved)은 groupKey 가 있으면 grp:cyrb53(groupKey) 로
+          //    fingerprint 를 "재계산"한다. 여기서 `${alert.id}/...` 같은 합성 groupKey 를 주면
+          //    최초 firing 이 저장한 원본 grp(실제 Alertmanager groupKey 해시)를 덮어써,
+          //    resolved 가 원본 grp 로 조회할 때 못 찾고(중복 row 까지) 문제가 생긴다.
+          //  - groupKey 를 빼면 n8n 은 아래 alerts[0].fingerprint(원본 그대로 echo)로 fallback →
+          //    firing/resolved/재전송이 모두 동일한 원본 식별자를 유지한다.
+          //    (firing/resolved 는 Alertmanager 실제 groupKey 로 dedup 되므로 그 동작은 그대로다.)
           truncatedAlerts: 0,
         };
       };

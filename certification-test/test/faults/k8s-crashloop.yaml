@@ -1,0 +1,22 @@
+# ② CrashLoopBackOff (고빈도)  (before 감지 O / after 감지 O)
+# 원리: 40초마다 CRI 로 app 컨테이너를 kill → kubelet 재시작 반복.
+#       5분에 ~7회 재시작 → increase(restarts[5m]) > 3 충족.
+# 기대: ~2~3분 내 PodCrashLooping(for 1m) 발화, 원인 라벨 "정확".
+# 주의: Schedule 은 삭제 전까지 계속 도므로 관찰 후 delete 할 것.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: f2-crashloop
+  namespace: default
+spec:
+  schedule: '@every 40s'
+  concurrencyPolicy: Forbid
+  historyLimit: 5
+  type: PodChaos
+  podChaos:
+    action: container-kill
+    mode: one
+    containerNames: [app]
+    selector:
+      namespaces: [default]
+      labelSelectors: { app: chaos-victim }

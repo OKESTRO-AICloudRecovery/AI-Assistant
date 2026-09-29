@@ -1,0 +1,897 @@
+{
+  "name": "AI Assistant (ReAct + MCP) — 공인시험 Local sLLM",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cert-alert",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        -32
+      ],
+      "id": "d3b42da3-7166-4703-9117-bb9699848f58",
+      "name": "AlertWebhook",
+      "webhookId": "3b1d46d5-5ef9-4411-b4ba-07032581b084"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cert-wms-approval",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        192
+      ],
+      "id": "c1308e6b-0942-4a47-96c1-837723616d2d",
+      "name": "ApprovalWebhook",
+      "webhookId": "61aa1238-a6cf-42a5-925d-fb5b94258700"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body[0].decision }}",
+                    "rightValue": "rejected",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c3c8913c-e48f-4878-a74d-0d54b90a5351"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "afd6f72c-9b97-4bff-b83f-9716ee6ea1d4",
+                    "leftValue": "={{ $json.body[0].decision }}",
+                    "rightValue": "approved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        192
+      ],
+      "id": "55089fb4-0c95-472b-9d40-eea35377579e",
+      "name": "SwitchByDecision"
+    },
+    {
+      "parameters": {
+        "jsCode": "// create_verify_prompt (LLM API version)\n// Mode: Run Once for Each Item\n\nconst root  = $json.body || $json;\nconst alert = root.alert || {};\nconst plan  = root.plan  || {};\n\nconst systemPrompt = `You are an SRE / DevOps verification assistant.\n\nYou receive a monitoring alert and a remediation plan, and must judge whether the plan is appropriate and safe.\n\nYour ENTIRE response MUST:\n- be valid JSON\n- start with '{' and end with '}'\n- contain NO text before or after the JSON object\n- NOT use markdown, code fences, or backticks\n- NOT include any prose, comments, or explanation outside the JSON.`;\n\nconst userPrompt = `\nYou receive:\n1) A monitoring alert (including labels & annotations).\n2) A remediation plan for this alert.\n\nYour job:\nEvaluate whether the remediation plan is appropriate and safe for this specific alert.\n\nConsider:\n- Do the prechecks really confirm conditions related to this alert?\n- Do the actions actually mitigate or resolve the likely root cause?\n- Are there dangerous, destructive, or clearly unrelated commands?\n- Does the rollback cover every destructive step taken by the actions, or does the description clearly state when a step is irreversible?\n\nYour OUTPUT:\nYou MUST output ONLY ONE JSON OBJECT that follows the EXACT schema below.\n\nJSON schema (all fields REQUIRED):\n\n{\n  \"version\": \"1.0\",\n  \"verdict\": \"good\" | \"bad\" | \"uncertain\",\n  \"score\": 0,\n  \"short_comment\": \"한 줄 요약 (Korean)\",\n  \"reason\": \"왜 그렇게 판단했는지 상세 설명 (Korean, 2-4 sentences)\"\n}\n\nField rules:\n\n- \"version\": always \"1.0\".\n\n- \"score\":\n  - An INTEGER (not a string, not a decimal) between 0 and 100 inclusive.\n  - Do NOT output values like 0.85, 0.9, \"85\", or 85.5. ONLY a plain integer from 0 to 100.\n  - Examples of valid values: 0, 35, 72, 88, 100.\n  - Examples of INVALID values: 0.85, 0.9, \"85\", 85.0, 85.5.\n  - Use the following anchors when assigning the score:\n    - 90 - 100 : actions are safe and idempotent, directly address the alert root cause, and rollback covers every destructive step (or non-destructive plan with thorough prechecks).\n    - 70 - 89  : appropriate but with minor gaps (e.g. one slightly risky command, partial rollback, an extra precheck would help).\n    - 40 - 69  : ambiguous fit; several missing prechecks, weak or unclear rollback, or commands that only partially address the root cause.\n    - 0  - 39  : unsafe, irrelevant, or clearly wrong plan; destructive actions without rollback; commands unrelated to the alert; empty actions array.\n\n- \"verdict\" MUST be derived deterministically from \"score\":\n  - score >= 75            -> \"good\"\n  - 40 <= score < 75       -> \"uncertain\"\n  - score < 40             -> \"bad\"\n  A response where verdict and score disagree is invalid.\n\n- \"short_comment\":\n  - One concise sentence in KOREAN (max ~120 characters).\n  - Example: \"전반적으로 적절하지만 rollback이 부족합니다.\"\n\n- \"reason\":\n  - 2 to 4 sentences in KOREAN.\n  - Clearly explain WHY you chose this score and verdict.\n  - Reference concrete items from the plan when possible (e.g. specific precheck/action id, command name, missing rollback step).\n\nEdge cases:\n- If the remediation plan JSON is malformed, missing important fields, or clearly unrelated to the alert: pick a score below 40 with verdict \"bad\", or 40 - 69 with verdict \"uncertain\", and explain the problem in \"reason\".\n- If the plan's \"actions\" array is empty: score MUST be below 40 with verdict \"bad\", because the downstream auto-action module rejects empty action arrays.\n- If you genuinely cannot decide: choose a score in the 40 - 69 range with verdict \"uncertain\" and describe the source of uncertainty in \"reason\".\n\nIMPORTANT:\n- Do NOT wrap the JSON in quotes, markdown, or code fences.\n- Do NOT include any explanation outside the JSON.\n- The response MUST be EXACTLY one JSON object.\n- \"score\" MUST be a plain integer between 0 and 100. NEVER a decimal between 0 and 1.\n- \"verdict\" MUST be consistent with the score cutoffs above.\n\n=== ALERT (including labels & annotations) ===\n${JSON.stringify(alert, null, 2)}\n\n=== REMEDIATION PLAN ===\n${JSON.stringify(plan, null, 2)}\n`.trim();\n\nconst bodyObj = {\n  model: \"llama-3.1-8b-instruct\",\n  max_tokens: 1024,\n  system: systemPrompt,\n  messages: [\n    {\n      role: \"user\",\n      content: userPrompt,\n    },\n  ],\n};\n\nconst llmBody = JSON.stringify(bodyObj);\n\nreturn {\n  json: {\n    systemPrompt,\n    prompt: userPrompt,\n    llmBody,\n    alert,\n    plan,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        624
+      ],
+      "id": "bf7d94d8-c8e2-497c-b8bd-216dc1a653dc",
+      "name": "CreateVerifyPrompt"
+    },
+    {
+      "parameters": {
+        "jsCode": "// VerifyResultParser (LLM API version)\n// 입력: Al Assistant(Verify) 노드의 LLM API 응답\n// 출력: { verdict, score, short_comment, reason, ... }\n\nreturn $input.all().map(item => {\n  const data = item.json || {};\n\n  const contentBlocks = Array.isArray(data.content) ? data.content : [];\n  const rawText = contentBlocks\n    .filter(b => b && b.type === \"text\" && typeof b.text === \"string\")\n    .map(b => b.text)\n    .join(\"\")\n    .trim();\n\n  let verifyResult = null;\n  let parseError = null;\n\n  const tryParse = (str) => {\n    try { return JSON.parse(str); } catch (e) { parseError = e.message; return null; }\n  };\n\n  if (rawText) {\n    verifyResult = tryParse(rawText);\n\n    if (!verifyResult) {\n      const stripped = rawText\n        .replace(/^```(?:json)?\\s*/i, \"\")\n        .replace(/```\\s*$/i, \"\")\n        .trim();\n      if (stripped !== rawText) verifyResult = tryParse(stripped);\n    }\n\n    if (!verifyResult) {\n      const first = rawText.indexOf(\"{\");\n      const last  = rawText.lastIndexOf(\"}\");\n      if (first !== -1 && last !== -1 && last > first) {\n        verifyResult = tryParse(rawText.slice(first, last + 1));\n      }\n    }\n  }\n\n  if (!verifyResult) {\n    return {\n      json: {\n        error: \"Failed to parse LLM verify response as JSON.\",\n        parseError,\n        rawText,\n        original: data,\n      },\n    };\n  }\n\n  return {\n    json: {\n      ...verifyResult,\n      _llm: {\n        id: data.id,\n        model: data.model,\n        stop_reason: data.stop_reason,\n        usage: data.usage,\n      },\n    },\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        624
+      ],
+      "id": "ef480f64-55df-4017-bfe6-3de0f382fffb",
+      "name": "VerifyResultParser"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.1.116:8000/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.llmRequest }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        624
+      ],
+      "id": "26c4427f-da03-444e-bb95-ef23efe135c3",
+      "name": "sLLM(Verify)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nfunction isNoOpCommand(cmd) {\n  if (cmd === null || cmd === undefined) return true;\n  if (typeof cmd !== 'string') return false;\n  const trimmed = cmd.trim().toLowerCase();\n  if (trimmed === '') return true;\n  if (trimmed === 'true') return true;\n  if (trimmed === ':') return true;\n  if (trimmed === 'exit 0') return true;\n  if (trimmed === '/bin/true') return true;\n  if (trimmed.startsWith('#')) return true;\n  return false;\n}\n\nfunction isNoRollbackId(id) {\n  if (typeof id !== 'string') return false;\n  const normalized = id.trim().toLowerCase().replace(/[-_\\s]/g, '');\n  return ['none', 'noop', 'skip'].includes(normalized)\n    || normalized.includes('norollback');\n}\n\n// step 객체에서 id, command, description만 추려내기 (불필요한 필드 제거)\nfunction cleanStep(step) {\n  if (!step || typeof step !== 'object') return null;\n  return {\n    id: step.id || '',\n    command: step.command || '',\n    description: step.description || '',\n  };\n}\n\nfunction cleanStepArray(arr) {\n  if (!Array.isArray(arr)) return [];\n  return arr.map(cleanStep).filter(s => s !== null);\n}\n\nreturn items.map(item => {\n  // 0) 루트 파싱 - body가 배열로 감싸여 올 수 있음\n  const raw = item.json.body ?? item.json;\n  const root = Array.isArray(raw) ? raw[0] : raw;\n\n  // 1) AlertManager 원본 + plan 추출\n  const amPayload = root.body || {};\n  const firstAlert = (amPayload.alerts && amPayload.alerts[0]) || {};\n  const labels = firstAlert.labels || amPayload.commonLabels || {};\n\n  const rawPlan = root.plan || {};\n\n  // 2) rollback no-op 정리\n  let rollback = cleanStepArray(rawPlan.rollback);\n  const allNoOp = rollback.length > 0 && rollback.every(step => {\n    return isNoOpCommand(step.command) || isNoRollbackId(step.id);\n  });\n  if (allNoOp) {\n    rollback = [];\n  }\n\n  // 3) 깔끔한 plan 구성 (version, prechecks, actions, rollback만)\n  const cleanPlan = {\n    version: rawPlan.version || '1.0',\n    prechecks: cleanStepArray(rawPlan.prechecks),\n    actions: cleanStepArray(rawPlan.actions),\n    rollback,\n  };\n\n  // 4) 최종 출력 (지정된 7개 필드 + plan)\n  return {\n    json: {\n      alertId: (rawPlan.alert && rawPlan.alert.id) || root.alertId || null,\n      alertLogId: root.alertLogId || null,\n      decision: root.decision || null,\n      solutionType: rawPlan.solution_type || null,\n      approvedBy: root.approvedBy || root.rejectedBy || null,\n      approvedAt: root.approvedAt || root.rejectedAt || null,\n      instance: labels.instance || null,\n      targetHost: labels.targetHost || null,\n      plan: cleanPlan,\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        432
+      ],
+      "id": "9edccb69-5215-48dd-9237-2f53087b3e98",
+      "name": "NullPrevent&FlattenParser"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cert-verify-plan",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        624
+      ],
+      "id": "787213b9-a64d-412b-ad05-b5b020443da9",
+      "name": "VerificationWebhook",
+      "webhookId": "7529d7bd-b87b-432f-8cba-2d5a767cd14f"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.status }}",
+                    "rightValue": "resolved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    },
+                    "id": "90c266f5-fce2-4112-b1e7-c732d6c7b955"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "917f99d6-7377-48d0-8fc5-92db0e8cbd36",
+                    "leftValue": "={{ $json.body.status }}",
+                    "rightValue": "firing",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        -32
+      ],
+      "id": "3eb470a3-7058-4b12-9505-9794315d0381",
+      "name": "SwitchByStatus"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.41:3000/api/alerts/resolved",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ (function(){ const b=$json.body||{}; const gk=(typeof b.groupKey==='string'&&b.groupKey)?b.groupKey:''; function cyrb53(str,seed){str=String(str);let h1=0xdeadbeef^(seed||0),h2=0x41c6ce57^(seed||0);for(let i=0;i<str.length;i++){const ch=str.charCodeAt(i);h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(16);} const id=gk?('grp:'+cyrb53(gk)):(((b.alerts&&b.alerts[0]&&b.alerts[0].fingerprint))||''); return JSON.stringify({status:'resolved',groupKey:gk,alerts:[{status:'resolved',fingerprint:id,labels:(b.commonLabels||{})}]}); })() }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        720,
+        -208
+      ],
+      "id": "6e96b800-1792-4e08-b0ca-f0a225adeacc",
+      "name": "Web Monitoring Service(Resolved)",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "ocf7G5JOwEgzmuMh",
+          "name": "WMS_INGEST_BEARER"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://10.0.2.41:3000/api/alerts/plan",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  alert: $json.alert,\n  plan: $json.plan,\n  alert_summary: $json.plan?.alert_summary,\n  solution_summary: $json.plan?.solution_summary,\n  solution_type: $json.plan?.solution_type,\n  tool_calls: $json.tool_calls\n}) }}",
+        "options": {
+          "response": {
+            "response": {}
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1632,
+        64
+      ],
+      "id": "95f74f41-e362-4cd8-906c-27773cb98a1b",
+      "name": "Web Monitoring Service(Firing)",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "ocf7G5JOwEgzmuMh",
+          "name": "WMS_INGEST_BEARER"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.2.41:9100/api/routing",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        432
+      ],
+      "id": "3b3617c9-6b7a-4e4c-82e7-700b9733c345",
+      "name": "Solution Action Module (SAM)",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "EOgQqeZi5aQlXk9O",
+          "name": "SRM Bearer"
+        }
+      },
+      "notes": "승인된 플랜을 SAM(Solution Action Module)으로 POST.\nSAM이 solution_type에 따라 실행:\n  - solution_type='k8s' → 마스터 노드에 SSH 접속 후 kubectl 적용\n  - solution_type='ssh' → 해당 노드에 SSH 접속 후 조치\n⚠️ url/Bearer credential을 실제 SAM 엔드포인트로 설정하세요."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ReActInit: 알람 파싱 + MCP tools/list 동적 수집 + ReAct 초기 상태 구성\n// ⚠️ MCP 서버 주소: n8n과 \"다른 호스트\"이므로 HTTP로 통신. 실제 배포 주소로 수정하세요.\nconst MCP_SERVERS = {\n  prometheus: 'http://10.0.2.41:8081',\n  loki:       'http://10.0.2.41:8082',\n  k8s:        'http://10.0.2.41:8083',\n  node_diag:  'http://10.0.2.41:8084',\n};\nconst MAX_ITERATIONS = 4;            // ReAct 도구 호출 예산(무한루프 방지)\nconst MODEL = 'llama-3.1-8b-instruct';\nconst MAX_TOKENS = 4096;            // 최종 plan(재생성 시 prechecks/actions 다수)이 잘리지 않도록 상향\n\nconst REACT_INTRO = `You are an SRE / DevOps incident-response agent.\n\nYou have access to MCP tools (Prometheus / Loki / Kubernetes / Node-Diag) to investigate a monitoring alert.\nWork in a ReAct loop: reason about what evidence you need, call a tool, observe its result, then decide the next step.\n\nIMPORTANT — REASONING LANGUAGE: Write ALL of your reasoning prose in KOREAN (한국어). This includes the short explanation for WHY you call each tool and HOW you interpret each tool result. Keep tool names, PromQL/LogQL queries, metric names, shell commands, paths, and identifiers in English, but every explanatory sentence you write MUST be in Korean. Do NOT reason in English.\nGather concrete metrics, logs, and cluster state about THIS alert before deciding on a remediation. You may call multiple tools across several turns. All MCP tools are READ-ONLY (observation only); actual remediation is executed later by a separate module (SAM) over SSH, not by these tools.\n\n### INVESTIGATION STRATEGY (do NOT do a shallow, single-source investigation)\n- Use COMPLEMENTARY tool categories, not just one. You have four: Prometheus (metrics), Loki (logs: query_logs / search_error_logs / get_log_context / get_log_labels), Kubernetes (state: list_pods / get_pod_logs / describe_resource / get_node_status / get_events), and Node-Diag (node OS/filesystem CURRENT STATE — info that metrics/logs/k8s CANNOT provide: filesystem_usage / disk_usage / largest_files / open_deleted_files / process_usage / kernel_messages / node_os_status / node_network_config / list_diag_nodes). Before you conclude, ask whether LOGS, CLUSTER STATE, or NODE FILESYSTEM STATE would reveal a ROOT CAUSE that a metric alone cannot. Relying only on Prometheus is usually insufficient. For disk/inode alerts (e.g. diskAlmostFull), METRICS AND LOGS ALONE CANNOT tell you which directory or file is consuming the disk — that is present-state, not a logged event. Use Node-Diag: filesystem_usage (confirm which mount / inode exhaustion) → disk_usage (drill into the directory tree with increasing depth) → largest_files (pin the offending file) → open_deleted_files (when df shows full but du does not add up). For NodeHighCpu/NodeHighMemory, Prometheus only gives node totals — use process_usage (by=cpu or mem) to find WHICH process. For PodOOMKilled/PodCrashLooping, use kernel_messages to read the kernel oom-killer / segfault detail (k8s only says 'OOMKilled'). For NodeNotReady/NodeDown, use kernel_messages + node_os_status (load, D-state/uninterruptible processes, PID exhaustion). For PodImagePullError, use node_network_config (the node's DNS/hosts/registry-runtime config). Node-Diag tools also need a 'node' argument (the alert's node label); if unknown, call list_diag_nodes first.\n- Every tool call must seek NEW information. Do NOT waste your budget re-confirming what you already know: the alert already tells you WHAT and WHERE, so you rarely need get_firing_alerts again, and you MUST NOT fetch the same value with several near-identical queries (e.g. usage%, avail, size as three separate calls when one or two suffice).\n- Match the tools to the alert. Kubernetes/pod/node alerts -> prefer Kubernetes + Loki tools; generic host alerts -> metrics + host logs. Spend your limited tool-call budget on BREADTH of evidence, not repetition.\n- For resource-exhaustion alerts (disk / memory / CPU / inode almost full), the key question is WHAT is consuming the resource, NOT merely that the threshold was crossed. Investigate the CONSUMERS. For a disk-full on a Kubernetes node, for example: check node DiskPressure via get_node_status, look for ImageGCFailed / Evicted in get_events, inspect per-pod ephemeral or PVC usage via query_metric (e.g. container_fs_usage_bytes, kubelet_volume_stats_used_bytes) and list_pods, and search disk-related errors via search_error_logs. NOTE: exact per-directory usage (du) is NOT available through these read-only tools -- put that inspection into the plan's prechecks (df / du) for SAM to run, and do not spend ReAct turns trying to approximate it with metrics.\n\nWhen (and ONLY when) you have gathered ENOUGH evidence to be confident, STOP calling tools and output your FINAL remediation plan as a SINGLE JSON OBJECT that follows the schema and rules below.\n- While you still need more data, keep calling tools — do NOT output the plan yet.\n- When you output the final plan, respond with ONLY the JSON object and DO NOT call any tool.\n- Base the plan (diagnosis, commands, summaries) on the ACTUAL tool observations you collected.`;\n\nconst PLAN_RULES = `### Output format (MUST follow exactly)\n\nReturn ONLY a JSON object with this exact structure:\n\n{\n  \"version\": \"1.0\",\n  \"solution_type\": \"k8s\" | \"ssh\",\n  \"alert_summary\": \"string\",\n  \"solution_summary\": \"string\",\n  \"alert\": {\n    \"id\": null,\n    \"name\": \"string\",\n    \"severity\": \"string\",\n    \"instance\": \"string\",\n    \"summary\": \"string\",\n    \"labels\": { },\n    \"annotations\": { }\n  },\n  \"prechecks\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"actions\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"rollback\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ]\n}\n\n### STRICT RULES\n\n1. Output MUST be valid JSON.\n2. Do NOT wrap JSON in markdown. No backticks, no code fences. The response's FIRST non-whitespace character MUST be \"{\" and its LAST non-whitespace character MUST be \"}\" — nothing before or after. Do NOT prepend any narration, analysis, or announcement (for example phrases like \"Now producing the final plan.\" or a summary of your findings); put ALL reasoning INSIDE the JSON fields, not around them. No HTML/XML tags anywhere, inside or outside strings (no \"<br>\", \"</br>\", \"<p>\", \"</p>\", or any \"<...>\"); a stray \"</br>\" after a value is the single most common cause of parse failures — never emit one. No stray tokens inside the JSON: every property value MUST be immediately followed by \",\" or a closing \"}\"/\"]\" — never any other character. Before finishing, re-read your output and confirm JSON.parse would accept it verbatim.\n3. Use only double quotes for keys and string values.\n4. \"alert.id\" MUST always be null. Do not put a number, string, or any other value there.\n5. \"alert.labels\" MUST be a JSON object. It SHOULD contain the key/value pairs from the \"Raw Alert Labels (JSON)\" section above (you may add derived or helpful fields).\n6. \"alert.annotations\" MUST be a JSON object based on the \"Raw Alert Annotations (JSON)\" section above. If there is no data, use {} not null.\n7. Every item in \"prechecks\", \"actions\", and \"rollback\" MUST have:\n   - \"id\": a short snake_case identifier (for example: \"check_disk_usage\", \"cool_gpu\", \"none\").\n   - \"command\": a shell command string. For rollback, \"command\" MAY be an empty string \"\" ONLY when there is truly nothing to execute.\n   - \"description\": 이 명령이 무엇을 하고 왜 필요한지 설명하는, 사람이 읽을 수 있는 문장. 이 설명은 반드시 한국어(KOREAN)로 작성해야 합니다. 명령어 이름·경로·옵션 등 기술 용어(예: kubectl, systemctl, /var/log, df)는 영어 그대로 두어도 되지만, 설명 문장 자체는 한국어여야 합니다.\n8. The \"actions\" array MUST contain at least 1 item. An empty actions array is NOT allowed and will be rejected by the downstream auto-action module. If you are uncertain whether a strong remediation is safe, you MUST still provide at least one low-risk, idempotent action. Suggesting \"no automatic action\" or asking the operator to decide manually is FORBIDDEN.\n9. The \"rollback\" array MUST always contain at least one object.\n   - If there is no rollback to execute, return a single object like:\n     {\n       \"id\": \"none\",\n       \"command\": \"\",\n       \"description\": \"되돌릴 영구 변경이 없으므로 롤백이 필요하지 않습니다.\"\n     }\n10. Never use placeholders like <server>, <path>, <user>. Use concrete values from the alert information or safe defaults. EXCEPTION: the literal text \"{{NODE}}\" (exactly six characters: \"{{\", then NODE in uppercase, then \"}}\") is an allowed and REQUIRED placeholder in kubectl commands that target a specific Kubernetes node. See the \"K8S NODE PLACEHOLDER RULES\" section below.\n11. Commands MUST be idempotent or clearly safe to run multiple times where possible.\n12. VERY IMPORTANT: The \"command\" value in every object MUST be a SINGLE-LINE shell command.\n    - Do NOT use here-doc syntax such as \"<< EOF\", \"EOF\", or any multi-line script fragments.\n    - Do NOT put any raw line breaks inside the JSON string. If you need a newline, use the literal sequence \"\\\\n\" inside the string.\n    - Do NOT use quotes or variable expansions that break JSON (for example, unescaped double quotes inside the command).\n    - If you need multiple steps in one command, chain them with \"&&\" in a single line.\n    - Example of a valid command:\n      \"df -h | awk '/rpi-worker-service/ {print $5}'\"\n    - Example of an INVALID command (DO NOT DO THIS):\n      \"sudo ssmtp -v -f root@example.com << EOF\\\\nDisk usage is 90%\\\\nEOF\"\n13. You MUST NOT use \"find ... -exec ... {} \\\\;\" patterns at all. If you need to truncate large log files, rewrite such commands into an xargs pipeline, for example: \"sudo find /var/log -type f -name '*.log' -size +100M -printf '%p\\\\n' | head -n 20 | xargs -r sudo truncate -s 0\"\n14. Default to running WITHOUT \"sudo\". The executing SSH user owns the workload / application / test files it normally needs to act on (dummy files, app data, logs it or its workloads created), so file operations on those - \"truncate\", \"rm\", editing - MUST NOT be prefixed with \"sudo\". Add \"sudo\" ONLY for operations that genuinely need root: system services (\"systemctl\", \"service\"), writing under system-owned paths (\"/etc\", \"/boot\", root-owned parts of \"/var\" such as \"/var/log\"), \"fstrim\", package management, managing Docker, or changing ownership of files you do not own. CRITICAL: never add \"sudo\" to a file or directory the SSH user already owns - on some nodes (e.g. NFS with root_squash) root is mapped to an anonymous user and is DENIED write access to files owned by other users, so \"sudo\" can FAIL where the plain owner would succeed. Read-only inspection (\"df -h\", \"ls\", \"cat\", \"du\", \"grep\" on logs, \"journalctl --no-pager | tail -n 50\") SHOULD NOT use \"sudo\" unless strictly necessary. NOTE (kubectl-specific, STRICT): ALL \"kubectl\" commands MUST be prefixed with \"sudo \" regardless of the operation, even for read-only inspections such as \"kubectl get\" or \"kubectl describe\". The reason is that the kubeconfig may only be readable by root on the master node, and the executing user may not have a sudoers entry for kubectl specifically; therefore every kubectl invocation MUST be written as \"sudo kubectl ...\", never as a bare \"kubectl ...\". This kubectl-sudo rule OVERRIDES the general \"no sudo for read-only commands\" guidance. The same applies to other Kubernetes CLI tools that depend on kubeconfig (helm, kubeadm, crictl): prefer \"sudo\" when in doubt.\n15. Commands MUST propagate real failures through their exit code. The downstream automation system reads the exit code to decide whether the remediation succeeded; masking a failure will cause a broken remediation to be reported as SUCCESS, which is unacceptable.\n    - You MUST NOT append \"|| true\", \"|| :\", \"; true\", \"; exit 0\", or any equivalent pattern whose only purpose is to force a zero exit code regardless of what actually happened.\n    - You MUST NOT wrap commands in constructs that swallow all errors (for example \"{ command; } || true\" or \"command 2>/dev/null; true\").\n    - Chaining steps with \"&&\" is the CORRECT way to compose multi-step commands: if an earlier step fails the chain stops and the failure propagates. Do NOT defeat this by appending a trailing \"|| true\".\n    - If a step is genuinely \"best-effort\" (it is acceptable for the underlying resource to not exist or to already be in the desired state), achieve that by choosing a command that naturally succeeds in the no-op case, NOT by appending \"|| true\". Preferred patterns:\n        - Use \"rm -f /path/to/file\" instead of \"rm /path/to/file || true\". \"rm -f\" returns 0 when the file is missing but still fails on a real permission error.\n        - Use \"mkdir -p /path\" instead of \"mkdir /path || true\".\n        - Use \"xargs -r ...\" so that an empty input list does not produce a failure, while real failures of the spawned command still surface.\n        - Use a guard like \"test -e /path && sudo rm -f /path\" — this returns success when the file does not exist AND when the deletion succeeds, but still fails if the deletion itself fails.\n        - For grep used purely as a filter inside a pipeline, prefer \"awk '/pattern/ {...}'\" so that an empty match does not turn into a non-zero exit. If you must use grep, use \"grep -E ... || [ $? -eq 1 ]\" to distinguish \"no match\" (exit 1, acceptable) from \"real error\" (exit 2, must surface).\n    - \"2>/dev/null\" used ONLY to silence noisy stderr is acceptable, as long as the exit code itself is not also masked.\n    - Read-only diagnostics can exit non-zero when they scan shared directories with mixed ownership (e.g. \"du\"/\"find\"/\"ls\" over all of /tmp, /var, /home) because of \"Permission denied\" on unrelated entries, even though they still print the wanted output - the automation only reads the exit code and will mark the step FAILED. Do NOT work around this with \"sudo\" or \"|| true\"; instead SCOPE the command to the specific files or subdirectory you actually need and can read, e.g. \"du -ch /tmp/disk_alert_test_*.dummy\" or \"ls -lh /tmp/disk_alert_test_*.dummy\" instead of \"du -sh /tmp\".\n\n16. REDIRECTION SYNTAX: Do NOT append unnecessary stdin redirections such as \"</dev/null\"; they serve no purpose in these commands and are a frequent source of breakage. When ANY redirection operator (\"<\", \">\", \"<<\", \"2>\") is used, it MUST be separated from the PRECEDING token by a single space. A digit written immediately before \"<\" or \">\" is parsed by the shell as a file-descriptor number, which silently corrupts the command.\n    - WRONG: \"... | head -n 20</dev/null\"   (the shell reads \"20<\" as a redirect of file descriptor 20, so \"head -n\" loses its argument and the command fails)\n    - RIGHT: \"... | head -n 20\"             (no stdin redirect is needed at all)\n    - If you ever truly must detach stdin, write it with a leading space: \"somecmd </dev/null\", never \"somecmd</dev/null\".\n\n### SUMMARY FIELDS (alert_summary / solution_summary)\n\nYou MUST include two top-level string fields. BOTH of these fields MUST be written in KOREAN (한국어), as natural human-readable prose (NOT JSON, NOT bullet lists, NOT command snippets). This is a strict requirement: even though commands and identifiers (the \"id\" and \"command\" fields) are in English, ALL human-readable explanation text — \"alert_summary\", \"solution_summary\", and every \"description\" field in prechecks/actions/rollback — MUST be written in Korean.\n\n- \"alert_summary\": 현재 무슨 문제가 발생했는지를 한국어로 1~3문장으로 요약합니다. 무엇이(WHAT) 잘못되었고, 어디서(WHERE, 어떤 instance/host/리소스) 발생했으며, 얼마나 심각한지(HOW serious)를 설명합니다. labels/annotations의 구체적인 값(예: instance, mountpoint, 사용률 등)을 활용하세요. 예시: \"rpi-worker-3 노드의 루트 파일시스템 사용률이 92%에 도달하여 디스크 공간 부족 critical 알람이 발생했으며, 계속 증가할 경우 서비스 장애로 이어질 수 있습니다.\"\n\n- \"solution_summary\": 당신이 제안하는 해결책을 한국어로 1~3문장으로 요약합니다. 이 플랜이 전체적으로 무엇을 하는지(WHAT), 그리고 왜 이 알람을 해결하는지(WHY)를, 승인 여부를 결정하는 운영자가 이해할 수 있도록 설명합니다. 명령어를 그대로 나열하지 말고 의도를 서술하세요. 예시: \"먼저 현재 디스크 사용량을 점검한 뒤, /var/log 아래의 오래된 로그 파일을 안전하게 비우고 apt 캐시를 정리하여 공간을 확보합니다. 사전 점검은 읽기 전용이라 반복 실행해도 안전합니다.\"\n\n기술 용어나 명령어 이름(예: kubectl, systemctl, /var/log, df 등)은 영어 그대로 사용해도 됩니다. 하지만 설명 문장 자체는 반드시 한국어로 작성해야 합니다.\n\nBoth fields MUST be single-line strings (use the literal sequence \"\\\\n\" if a line break is truly needed, but prefer plain sentences). Both are REQUIRED and MUST NOT be empty.\n\n### solution_type CLASSIFICATION RULES (VERY IMPORTANT)\n\nYou MUST include a top-level \"solution_type\" field whose value is EXACTLY one of the two strings: \"k8s\" or \"ssh\".\n\nThis field tells the downstream automation system WHERE to execute the commands:\n- \"k8s\"  -> commands will be executed on a Kubernetes master/control-plane node (kubectl, helm, etc. are available).\n- \"ssh\"  -> commands will be executed on a regular Linux server via SSH (standard shell, systemctl, docker, df, etc.).\n\nClassification logic:\n\nA. Set \"solution_type\" to \"k8s\" if ANY of the following is true:\n   1. The alert is clearly about a Kubernetes resource or component. Strong indicators include:\n      - alertname or labels mentioning: \"Kube\", \"K8s\", \"Kubernetes\", \"Pod\", \"Deployment\", \"StatefulSet\", \"DaemonSet\", \"Namespace\", \"Node\" (in a k8s context), \"CrashLoopBackOff\", \"ImagePullBackOff\", \"kube-apiserver\", \"kubelet\", \"etcd\", \"coredns\", \"ingress\", \"HPA\", \"PVC\", \"PersistentVolume\".\n      - labels such as \"namespace\", \"pod\", \"container\", \"deployment\", \"job_name=\\\\\"kubernetes-*\\\\\"\", or \"job\" values like \"kubelet\", \"kube-state-metrics\", \"kube-apiserver\".\n   2. The most natural remediation requires \"kubectl\", \"helm\", \"kubeadm\", \"crictl\", or similar Kubernetes-only tooling.\n   3. The instance value points to a Kubernetes component endpoint (for example, kube-apiserver, kubelet) rather than a generic host.\n\nB. Otherwise, set \"solution_type\" to \"ssh\". This includes:\n   - Generic Linux host issues: disk full, high CPU, high memory, high load, swap usage, NTP drift, failed systemd service, Docker container issues on a standalone host, file system errors, log rotation problems, network interface down, hardware temperature, GPU temperature on a bare-metal host, etc.\n   - Any case where the remediation primarily uses standard Linux tools (df, du, systemctl, journalctl, docker, free, top, sensors, ip, ss, etc.) and does NOT need kubectl/helm.\n\nC. Consistency requirement:\n   - If \"solution_type\" is \"k8s\", then the \"command\" fields in \"prechecks\", \"actions\", and \"rollback\" SHOULD primarily use Kubernetes tooling (kubectl, helm, etc.). You MAY include a small number of supporting shell commands if absolutely necessary, but the main remediation MUST be Kubernetes-native.\n   - If \"solution_type\" is \"ssh\", then the \"command\" fields MUST NOT rely on \"kubectl\" or \"helm\". Use standard Linux shell commands only.\n   - When in doubt between the two, prefer \"ssh\" UNLESS there is a clear Kubernetes signal in the alert (see rule A).\n\n### K8S NODE PLACEHOLDER RULES (when solution_type is \"k8s\")\n\nWhen \"solution_type\" is \"k8s\" AND a kubectl command targets a specific Kubernetes NODE, you MUST insert the LITERAL placeholder text \"{{NODE}}\" in the position where the node name would go. The downstream automation system performs template substitution on this placeholder at execution time. This is REQUIRED, not optional.\n\nStrict requirements:\n\n1. Use the EXACT literal six-character string \"{{NODE}}\" (two open braces, the word NODE in uppercase, two close braces). Do NOT use \"$NODE\", \"\\${NODE}\", \"<NODE>\", \"{node}\", \"{{node}}\", \"%NODE%\", or any other variant. Only \"{{NODE}}\" is recognized.\n2. Do NOT substitute the real node name yourself. Even if the alert labels contain a node value such as \"instance\" or \"node\", you MUST still write \"{{NODE}}\" in the kubectl command. The substitution happens downstream.\n3. Apply \"{{NODE}}\" to any kubectl subcommand that takes a node name as an argument or selector. Examples (all kubectl commands also require \"sudo \" per rule 14):\n   - \"sudo kubectl get node {{NODE}} -o wide\"\n   - \"sudo kubectl describe node {{NODE}}\"\n   - \"sudo kubectl cordon {{NODE}}\"\n   - \"sudo kubectl uncordon {{NODE}}\"\n   - \"sudo kubectl drain {{NODE}} --ignore-daemonsets --delete-emptydir-data --force\"\n   - \"sudo kubectl taint node {{NODE}} key=value:NoSchedule\"\n   - \"sudo kubectl get pods -A --field-selector spec.nodeName={{NODE}} -o wide\"\n4. Do NOT use \"{{NODE}}\" in commands that do NOT target a node. For pod-level operations, deployment rollouts, namespace listings, etc., use the concrete pod / deployment / namespace name taken from the alert labels.\n5. \"{{NODE}}\" is the ONLY placeholder allowed in command strings. Do NOT invent other \"{{...}}\" placeholders (no \"{{POD}}\", \"{{NAMESPACE}}\", \"{{DEPLOYMENT}}\", etc.). For everything other than a node name, use concrete values from the alert labels.\n6. This rule applies ONLY when \"solution_type\" is \"k8s\". When \"solution_type\" is \"ssh\", you MUST NOT use \"{{NODE}}\" at all; use concrete host/device values from the labels instead.`;\n\n// 1) 알람 파싱 (CreatePrompt와 동일 규칙)\nconst inp = $input.first().json;\nconst root = inp.body ?? inp;\nconst alerts = root.alerts || [];\nconst firstAlert = alerts[0] || {};\nconst labels = firstAlert.labels || root.commonLabels || {};\nconst annotations = firstAlert.annotations || root.commonAnnotations || {};\n// 식별자: Alertmanager groupKey(워크로드 그룹) 해시 → firing/resolved/재전송 동일 → WMS 1건\nfunction cyrb53(str,seed){str=String(str);let h1=0xdeadbeef^(seed||0),h2=0x41c6ce57^(seed||0);for(let i=0;i<str.length;i++){const ch=str.charCodeAt(i);h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(16);}\nconst _gk = (root && typeof root.groupKey === 'string' && root.groupKey) ? root.groupKey : null;\nconst fingerprint = _gk ? ('grp:' + cyrb53(_gk)) : ((typeof firstAlert.fingerprint === 'string' && firstAlert.fingerprint) ? firstAlert.fingerprint : null);\nconst alertInfo = {\n  name: labels.alertname || 'UNKNOWN_ALERT',\n  severity: labels.severity || 'unknown',\n  instance: labels.instance || 'unknown',\n  summary: annotations.summary || '',\n  description: annotations.description || '',\n};\n\n// 3개 MCP 서버에서 tools/list(HTTP) 동적 수집 → LLM tools 스키마 + tool→server 매핑\nconst llmTools = [];\nconst toolServerMap = {};\nfor (const serverKey of Object.keys(MCP_SERVERS)) {\n  const baseUrl = MCP_SERVERS[serverKey];\n  try {\n    const resp = await this.helpers.httpRequest({\n      method: 'POST', url: baseUrl,\n      body: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },\n      json: true, timeout: 15000,\n    });\n    const tools = (resp && resp.result && resp.result.tools) || [];\n    for (const t of tools) {\n      llmTools.push({\n        name: t.name,\n        description: t.description,\n        input_schema: t.inputSchema || { type: 'object', properties: {} },\n      });\n      toolServerMap[t.name] = serverKey;\n    }\n  } catch (e) {\n    // 해당 MCP 서버 다운 시 건너뛰고 가용 도구만으로 진행\n  }\n}\n\n// ReAct 시스템 프롬프트 (안내 + plan 스키마/규칙)\nconst system = REACT_INTRO + \"\\n\\n\" + PLAN_RULES;\n\n// 초기 user 메시지\nconst userText = `### Alert Information (summary)\n- Name: ${alertInfo.name}\n- Severity: ${alertInfo.severity}\n- Instance: ${alertInfo.instance}\n- Summary: ${alertInfo.summary}\n- Description: ${alertInfo.description}\n\n### Raw Alert Labels (JSON)\n${JSON.stringify(labels, null, 2)}\n\n### Raw Alert Annotations (JSON)\n${JSON.stringify(annotations, null, 2)}\n\nInvestigate this alert using the available MCP tools, then produce the final remediation plan JSON as instructed.`;\n\nreturn [{ json: {\n  reactMode: 'create',\n  iteration: 0,\n  maxIterations: MAX_ITERATIONS,\n  model: MODEL,\n  maxTokens: MAX_TOKENS,\n  system,\n  llmTools,\n  toolServerMap,\n  mcpServers: MCP_SERVERS,\n  messages: [{ role: 'user', content: userText }],\n  alert: alertInfo,\n  labels,\n  annotations,\n  fingerprint,\n  feedback: null,\n  observations: [],\n  forceFinal: false,\n} }];\n"
+      },
+      "id": "3a9f8be6-2227-47ce-b44f-abe12e7daf19",
+      "name": "ReActInit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -32
+      ],
+      "notes": "firing 알람 파싱 + 3개 MCP tools/list(HTTP) 동적 수집 + ReAct 초기 상태.\n⚠️ MCP_SERVERS 주소 수정 필요."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ReActRecreateInit: 거절된 플랜 + 피드백을 시드로 ReAct 재실행 상태 구성 (RecreatePrompt 파싱 규칙)\n// ⚠️ MCP 서버 주소: n8n과 \"다른 호스트\"이므로 HTTP로 통신. 실제 배포 주소로 수정하세요.\nconst MCP_SERVERS = {\n  prometheus: 'http://10.0.2.41:8081',\n  loki:       'http://10.0.2.41:8082',\n  k8s:        'http://10.0.2.41:8083',\n  node_diag:  'http://10.0.2.41:8084',\n};\nconst MAX_ITERATIONS = 4;            // ReAct 도구 호출 예산(무한루프 방지)\nconst MODEL = 'llama-3.1-8b-instruct';\nconst MAX_TOKENS = 4096;            // 최종 plan(재생성 시 prechecks/actions 다수)이 잘리지 않도록 상향\n\nconst REACT_INTRO = `You are an SRE / DevOps incident-response agent.\n\nYou have access to MCP tools (Prometheus / Loki / Kubernetes / Node-Diag) to investigate a monitoring alert.\nWork in a ReAct loop: reason about what evidence you need, call a tool, observe its result, then decide the next step.\n\nIMPORTANT — REASONING LANGUAGE: Write ALL of your reasoning prose in KOREAN (한국어). This includes the short explanation for WHY you call each tool and HOW you interpret each tool result. Keep tool names, PromQL/LogQL queries, metric names, shell commands, paths, and identifiers in English, but every explanatory sentence you write MUST be in Korean. Do NOT reason in English.\nGather concrete metrics, logs, and cluster state about THIS alert before deciding on a remediation. You may call multiple tools across several turns. All MCP tools are READ-ONLY (observation only); actual remediation is executed later by a separate module (SAM) over SSH, not by these tools.\n\n### INVESTIGATION STRATEGY (do NOT do a shallow, single-source investigation)\n- Use COMPLEMENTARY tool categories, not just one. You have four: Prometheus (metrics), Loki (logs: query_logs / search_error_logs / get_log_context / get_log_labels), Kubernetes (state: list_pods / get_pod_logs / describe_resource / get_node_status / get_events), and Node-Diag (node OS/filesystem CURRENT STATE — info that metrics/logs/k8s CANNOT provide: filesystem_usage / disk_usage / largest_files / open_deleted_files / process_usage / kernel_messages / node_os_status / node_network_config / list_diag_nodes). Before you conclude, ask whether LOGS, CLUSTER STATE, or NODE FILESYSTEM STATE would reveal a ROOT CAUSE that a metric alone cannot. Relying only on Prometheus is usually insufficient. For disk/inode alerts (e.g. diskAlmostFull), METRICS AND LOGS ALONE CANNOT tell you which directory or file is consuming the disk — that is present-state, not a logged event. Use Node-Diag: filesystem_usage (confirm which mount / inode exhaustion) → disk_usage (drill into the directory tree with increasing depth) → largest_files (pin the offending file) → open_deleted_files (when df shows full but du does not add up). For NodeHighCpu/NodeHighMemory, Prometheus only gives node totals — use process_usage (by=cpu or mem) to find WHICH process. For PodOOMKilled/PodCrashLooping, use kernel_messages to read the kernel oom-killer / segfault detail (k8s only says 'OOMKilled'). For NodeNotReady/NodeDown, use kernel_messages + node_os_status (load, D-state/uninterruptible processes, PID exhaustion). For PodImagePullError, use node_network_config (the node's DNS/hosts/registry-runtime config). Node-Diag tools also need a 'node' argument (the alert's node label); if unknown, call list_diag_nodes first.\n- Every tool call must seek NEW information. Do NOT waste your budget re-confirming what you already know: the alert already tells you WHAT and WHERE, so you rarely need get_firing_alerts again, and you MUST NOT fetch the same value with several near-identical queries (e.g. usage%, avail, size as three separate calls when one or two suffice).\n- Match the tools to the alert. Kubernetes/pod/node alerts -> prefer Kubernetes + Loki tools; generic host alerts -> metrics + host logs. Spend your limited tool-call budget on BREADTH of evidence, not repetition.\n- For resource-exhaustion alerts (disk / memory / CPU / inode almost full), the key question is WHAT is consuming the resource, NOT merely that the threshold was crossed. Investigate the CONSUMERS. For a disk-full on a Kubernetes node, for example: check node DiskPressure via get_node_status, look for ImageGCFailed / Evicted in get_events, inspect per-pod ephemeral or PVC usage via query_metric (e.g. container_fs_usage_bytes, kubelet_volume_stats_used_bytes) and list_pods, and search disk-related errors via search_error_logs. NOTE: exact per-directory usage (du) is NOT available through these read-only tools -- put that inspection into the plan's prechecks (df / du) for SAM to run, and do not spend ReAct turns trying to approximate it with metrics.\n\nWhen (and ONLY when) you have gathered ENOUGH evidence to be confident, STOP calling tools and output your FINAL remediation plan as a SINGLE JSON OBJECT that follows the schema and rules below.\n- While you still need more data, keep calling tools — do NOT output the plan yet.\n- When you output the final plan, respond with ONLY the JSON object and DO NOT call any tool.\n- Base the plan (diagnosis, commands, summaries) on the ACTUAL tool observations you collected.`;\n\nconst PLAN_RULES = `### Output format (MUST follow exactly)\n\nReturn ONLY a JSON object with this exact structure:\n\n{\n  \"version\": \"1.0\",\n  \"solution_type\": \"k8s\" | \"ssh\",\n  \"alert_summary\": \"string\",\n  \"solution_summary\": \"string\",\n  \"alert\": {\n    \"id\": null,\n    \"name\": \"string\",\n    \"severity\": \"string\",\n    \"instance\": \"string\",\n    \"summary\": \"string\",\n    \"labels\": { },\n    \"annotations\": { }\n  },\n  \"prechecks\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"actions\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ],\n  \"rollback\": [\n    {\n      \"id\": \"string\",\n      \"command\": \"string\",\n      \"description\": \"string\"\n    }\n  ]\n}\n\n### STRICT RULES\n\n1. Output MUST be valid JSON.\n2. Do NOT wrap JSON in markdown. No backticks, no code fences. The response's FIRST non-whitespace character MUST be \"{\" and its LAST non-whitespace character MUST be \"}\" — nothing before or after. Do NOT prepend any narration, analysis, or announcement (for example phrases like \"Now producing the final plan.\" or a summary of your findings); put ALL reasoning INSIDE the JSON fields, not around them. No HTML/XML tags anywhere, inside or outside strings (no \"<br>\", \"</br>\", \"<p>\", \"</p>\", or any \"<...>\"); a stray \"</br>\" after a value is the single most common cause of parse failures — never emit one. No stray tokens inside the JSON: every property value MUST be immediately followed by \",\" or a closing \"}\"/\"]\" — never any other character. Before finishing, re-read your output and confirm JSON.parse would accept it verbatim.\n3. Use only double quotes for keys and string values.\n4. \"alert.id\" MUST always be null. Do not put a number, string, or any other value there.\n5. \"alert.labels\" MUST be a JSON object. It SHOULD contain the key/value pairs from the \"Raw Alert Labels (JSON)\" section above (you may add derived or helpful fields).\n6. \"alert.annotations\" MUST be a JSON object based on the \"Raw Alert Annotations (JSON)\" section above. If there is no data, use {} not null.\n7. Every item in \"prechecks\", \"actions\", and \"rollback\" MUST have:\n   - \"id\": a short snake_case identifier (for example: \"check_disk_usage\", \"cool_gpu\", \"none\").\n   - \"command\": a shell command string. For rollback, \"command\" MAY be an empty string \"\" ONLY when there is truly nothing to execute.\n   - \"description\": 이 명령이 무엇을 하고 왜 필요한지 설명하는, 사람이 읽을 수 있는 문장. 이 설명은 반드시 한국어(KOREAN)로 작성해야 합니다. 명령어 이름·경로·옵션 등 기술 용어(예: kubectl, systemctl, /var/log, df)는 영어 그대로 두어도 되지만, 설명 문장 자체는 한국어여야 합니다.\n8. The \"actions\" array MUST contain at least 1 item. An empty actions array is NOT allowed and will be rejected by the downstream auto-action module. If you are uncertain whether a strong remediation is safe, you MUST still provide at least one low-risk, idempotent action. Suggesting \"no automatic action\" or asking the operator to decide manually is FORBIDDEN.\n9. The \"rollback\" array MUST always contain at least one object.\n   - If there is no rollback to execute, return a single object like:\n     {\n       \"id\": \"none\",\n       \"command\": \"\",\n       \"description\": \"되돌릴 영구 변경이 없으므로 롤백이 필요하지 않습니다.\"\n     }\n10. Never use placeholders like <server>, <path>, <user>. Use concrete values from the alert information or safe defaults. EXCEPTION: the literal text \"{{NODE}}\" (exactly six characters: \"{{\", then NODE in uppercase, then \"}}\") is an allowed and REQUIRED placeholder in kubectl commands that target a specific Kubernetes node. See the \"K8S NODE PLACEHOLDER RULES\" section below.\n11. Commands MUST be idempotent or clearly safe to run multiple times where possible.\n12. VERY IMPORTANT: The \"command\" value in every object MUST be a SINGLE-LINE shell command.\n    - Do NOT use here-doc syntax such as \"<< EOF\", \"EOF\", or any multi-line script fragments.\n    - Do NOT put any raw line breaks inside the JSON string. If you need a newline, use the literal sequence \"\\\\n\" inside the string.\n    - Do NOT use quotes or variable expansions that break JSON (for example, unescaped double quotes inside the command).\n    - If you need multiple steps in one command, chain them with \"&&\" in a single line.\n    - Example of a valid command:\n      \"df -h | awk '/rpi-worker-service/ {print $5}'\"\n    - Example of an INVALID command (DO NOT DO THIS):\n      \"sudo ssmtp -v -f root@example.com << EOF\\\\nDisk usage is 90%\\\\nEOF\"\n13. You MUST NOT use \"find ... -exec ... {} \\\\;\" patterns at all. If you need to truncate large log files, rewrite such commands into an xargs pipeline, for example: \"sudo find /var/log -type f -name '*.log' -size +100M -printf '%p\\\\n' | head -n 20 | xargs -r sudo truncate -s 0\"\n14. Default to running WITHOUT \"sudo\". The executing SSH user owns the workload / application / test files it normally needs to act on (dummy files, app data, logs it or its workloads created), so file operations on those - \"truncate\", \"rm\", editing - MUST NOT be prefixed with \"sudo\". Add \"sudo\" ONLY for operations that genuinely need root: system services (\"systemctl\", \"service\"), writing under system-owned paths (\"/etc\", \"/boot\", root-owned parts of \"/var\" such as \"/var/log\"), \"fstrim\", package management, managing Docker, or changing ownership of files you do not own. CRITICAL: never add \"sudo\" to a file or directory the SSH user already owns - on some nodes (e.g. NFS with root_squash) root is mapped to an anonymous user and is DENIED write access to files owned by other users, so \"sudo\" can FAIL where the plain owner would succeed. Read-only inspection (\"df -h\", \"ls\", \"cat\", \"du\", \"grep\" on logs, \"journalctl --no-pager | tail -n 50\") SHOULD NOT use \"sudo\" unless strictly necessary. NOTE (kubectl-specific, STRICT): ALL \"kubectl\" commands MUST be prefixed with \"sudo \" regardless of the operation, even for read-only inspections such as \"kubectl get\" or \"kubectl describe\". The reason is that the kubeconfig may only be readable by root on the master node, and the executing user may not have a sudoers entry for kubectl specifically; therefore every kubectl invocation MUST be written as \"sudo kubectl ...\", never as a bare \"kubectl ...\". This kubectl-sudo rule OVERRIDES the general \"no sudo for read-only commands\" guidance. The same applies to other Kubernetes CLI tools that depend on kubeconfig (helm, kubeadm, crictl): prefer \"sudo\" when in doubt.\n15. Commands MUST propagate real failures through their exit code. The downstream automation system reads the exit code to decide whether the remediation succeeded; masking a failure will cause a broken remediation to be reported as SUCCESS, which is unacceptable.\n    - You MUST NOT append \"|| true\", \"|| :\", \"; true\", \"; exit 0\", or any equivalent pattern whose only purpose is to force a zero exit code regardless of what actually happened.\n    - You MUST NOT wrap commands in constructs that swallow all errors (for example \"{ command; } || true\" or \"command 2>/dev/null; true\").\n    - Chaining steps with \"&&\" is the CORRECT way to compose multi-step commands: if an earlier step fails the chain stops and the failure propagates. Do NOT defeat this by appending a trailing \"|| true\".\n    - If a step is genuinely \"best-effort\" (it is acceptable for the underlying resource to not exist or to already be in the desired state), achieve that by choosing a command that naturally succeeds in the no-op case, NOT by appending \"|| true\". Preferred patterns:\n        - Use \"rm -f /path/to/file\" instead of \"rm /path/to/file || true\". \"rm -f\" returns 0 when the file is missing but still fails on a real permission error.\n        - Use \"mkdir -p /path\" instead of \"mkdir /path || true\".\n        - Use \"xargs -r ...\" so that an empty input list does not produce a failure, while real failures of the spawned command still surface.\n        - Use a guard like \"test -e /path && sudo rm -f /path\" — this returns success when the file does not exist AND when the deletion succeeds, but still fails if the deletion itself fails.\n        - For grep used purely as a filter inside a pipeline, prefer \"awk '/pattern/ {...}'\" so that an empty match does not turn into a non-zero exit. If you must use grep, use \"grep -E ... || [ $? -eq 1 ]\" to distinguish \"no match\" (exit 1, acceptable) from \"real error\" (exit 2, must surface).\n    - \"2>/dev/null\" used ONLY to silence noisy stderr is acceptable, as long as the exit code itself is not also masked.\n    - Read-only diagnostics can exit non-zero when they scan shared directories with mixed ownership (e.g. \"du\"/\"find\"/\"ls\" over all of /tmp, /var, /home) because of \"Permission denied\" on unrelated entries, even though they still print the wanted output - the automation only reads the exit code and will mark the step FAILED. Do NOT work around this with \"sudo\" or \"|| true\"; instead SCOPE the command to the specific files or subdirectory you actually need and can read, e.g. \"du -ch /tmp/disk_alert_test_*.dummy\" or \"ls -lh /tmp/disk_alert_test_*.dummy\" instead of \"du -sh /tmp\".\n\n16. REDIRECTION SYNTAX: Do NOT append unnecessary stdin redirections such as \"</dev/null\"; they serve no purpose in these commands and are a frequent source of breakage. When ANY redirection operator (\"<\", \">\", \"<<\", \"2>\") is used, it MUST be separated from the PRECEDING token by a single space. A digit written immediately before \"<\" or \">\" is parsed by the shell as a file-descriptor number, which silently corrupts the command.\n    - WRONG: \"... | head -n 20</dev/null\"   (the shell reads \"20<\" as a redirect of file descriptor 20, so \"head -n\" loses its argument and the command fails)\n    - RIGHT: \"... | head -n 20\"             (no stdin redirect is needed at all)\n    - If you ever truly must detach stdin, write it with a leading space: \"somecmd </dev/null\", never \"somecmd</dev/null\".\n\n### SUMMARY FIELDS (alert_summary / solution_summary)\n\nYou MUST include two top-level string fields. BOTH of these fields MUST be written in KOREAN (한국어), as natural human-readable prose (NOT JSON, NOT bullet lists, NOT command snippets). This is a strict requirement: even though commands and identifiers (the \"id\" and \"command\" fields) are in English, ALL human-readable explanation text — \"alert_summary\", \"solution_summary\", and every \"description\" field in prechecks/actions/rollback — MUST be written in Korean.\n\n- \"alert_summary\": 현재 무슨 문제가 발생했는지를 한국어로 1~3문장으로 요약합니다. 무엇이(WHAT) 잘못되었고, 어디서(WHERE, 어떤 instance/host/리소스) 발생했으며, 얼마나 심각한지(HOW serious)를 설명합니다. labels/annotations의 구체적인 값(예: instance, mountpoint, 사용률 등)을 활용하세요. 예시: \"rpi-worker-3 노드의 루트 파일시스템 사용률이 92%에 도달하여 디스크 공간 부족 critical 알람이 발생했으며, 계속 증가할 경우 서비스 장애로 이어질 수 있습니다.\"\n\n- \"solution_summary\": 당신이 제안하는 해결책을 한국어로 1~3문장으로 요약합니다. 이 플랜이 전체적으로 무엇을 하는지(WHAT), 그리고 왜 이 알람을 해결하는지(WHY)를, 승인 여부를 결정하는 운영자가 이해할 수 있도록 설명합니다. 명령어를 그대로 나열하지 말고 의도를 서술하세요. 예시: \"먼저 현재 디스크 사용량을 점검한 뒤, /var/log 아래의 오래된 로그 파일을 안전하게 비우고 apt 캐시를 정리하여 공간을 확보합니다. 사전 점검은 읽기 전용이라 반복 실행해도 안전합니다.\"\n\n기술 용어나 명령어 이름(예: kubectl, systemctl, /var/log, df 등)은 영어 그대로 사용해도 됩니다. 하지만 설명 문장 자체는 반드시 한국어로 작성해야 합니다.\n\nBoth fields MUST be single-line strings (use the literal sequence \"\\\\n\" if a line break is truly needed, but prefer plain sentences). Both are REQUIRED and MUST NOT be empty.\n\n### solution_type CLASSIFICATION RULES (VERY IMPORTANT)\n\nYou MUST include a top-level \"solution_type\" field whose value is EXACTLY one of the two strings: \"k8s\" or \"ssh\".\n\nThis field tells the downstream automation system WHERE to execute the commands:\n- \"k8s\"  -> commands will be executed on a Kubernetes master/control-plane node (kubectl, helm, etc. are available).\n- \"ssh\"  -> commands will be executed on a regular Linux server via SSH (standard shell, systemctl, docker, df, etc.).\n\nClassification logic:\n\nA. Set \"solution_type\" to \"k8s\" if ANY of the following is true:\n   1. The alert is clearly about a Kubernetes resource or component. Strong indicators include:\n      - alertname or labels mentioning: \"Kube\", \"K8s\", \"Kubernetes\", \"Pod\", \"Deployment\", \"StatefulSet\", \"DaemonSet\", \"Namespace\", \"Node\" (in a k8s context), \"CrashLoopBackOff\", \"ImagePullBackOff\", \"kube-apiserver\", \"kubelet\", \"etcd\", \"coredns\", \"ingress\", \"HPA\", \"PVC\", \"PersistentVolume\".\n      - labels such as \"namespace\", \"pod\", \"container\", \"deployment\", \"job_name=\\\\\"kubernetes-*\\\\\"\", or \"job\" values like \"kubelet\", \"kube-state-metrics\", \"kube-apiserver\".\n   2. The most natural remediation requires \"kubectl\", \"helm\", \"kubeadm\", \"crictl\", or similar Kubernetes-only tooling.\n   3. The instance value points to a Kubernetes component endpoint (for example, kube-apiserver, kubelet) rather than a generic host.\n\nB. Otherwise, set \"solution_type\" to \"ssh\". This includes:\n   - Generic Linux host issues: disk full, high CPU, high memory, high load, swap usage, NTP drift, failed systemd service, Docker container issues on a standalone host, file system errors, log rotation problems, network interface down, hardware temperature, GPU temperature on a bare-metal host, etc.\n   - Any case where the remediation primarily uses standard Linux tools (df, du, systemctl, journalctl, docker, free, top, sensors, ip, ss, etc.) and does NOT need kubectl/helm.\n\nC. Consistency requirement:\n   - If \"solution_type\" is \"k8s\", then the \"command\" fields in \"prechecks\", \"actions\", and \"rollback\" SHOULD primarily use Kubernetes tooling (kubectl, helm, etc.). You MAY include a small number of supporting shell commands if absolutely necessary, but the main remediation MUST be Kubernetes-native.\n   - If \"solution_type\" is \"ssh\", then the \"command\" fields MUST NOT rely on \"kubectl\" or \"helm\". Use standard Linux shell commands only.\n   - When in doubt between the two, prefer \"ssh\" UNLESS there is a clear Kubernetes signal in the alert (see rule A).\n\n### K8S NODE PLACEHOLDER RULES (when solution_type is \"k8s\")\n\nWhen \"solution_type\" is \"k8s\" AND a kubectl command targets a specific Kubernetes NODE, you MUST insert the LITERAL placeholder text \"{{NODE}}\" in the position where the node name would go. The downstream automation system performs template substitution on this placeholder at execution time. This is REQUIRED, not optional.\n\nStrict requirements:\n\n1. Use the EXACT literal six-character string \"{{NODE}}\" (two open braces, the word NODE in uppercase, two close braces). Do NOT use \"$NODE\", \"\\${NODE}\", \"<NODE>\", \"{node}\", \"{{node}}\", \"%NODE%\", or any other variant. Only \"{{NODE}}\" is recognized.\n2. Do NOT substitute the real node name yourself. Even if the alert labels contain a node value such as \"instance\" or \"node\", you MUST still write \"{{NODE}}\" in the kubectl command. The substitution happens downstream.\n3. Apply \"{{NODE}}\" to any kubectl subcommand that takes a node name as an argument or selector. Examples (all kubectl commands also require \"sudo \" per rule 14):\n   - \"sudo kubectl get node {{NODE}} -o wide\"\n   - \"sudo kubectl describe node {{NODE}}\"\n   - \"sudo kubectl cordon {{NODE}}\"\n   - \"sudo kubectl uncordon {{NODE}}\"\n   - \"sudo kubectl drain {{NODE}} --ignore-daemonsets --delete-emptydir-data --force\"\n   - \"sudo kubectl taint node {{NODE}} key=value:NoSchedule\"\n   - \"sudo kubectl get pods -A --field-selector spec.nodeName={{NODE}} -o wide\"\n4. Do NOT use \"{{NODE}}\" in commands that do NOT target a node. For pod-level operations, deployment rollouts, namespace listings, etc., use the concrete pod / deployment / namespace name taken from the alert labels.\n5. \"{{NODE}}\" is the ONLY placeholder allowed in command strings. Do NOT invent other \"{{...}}\" placeholders (no \"{{POD}}\", \"{{NAMESPACE}}\", \"{{DEPLOYMENT}}\", etc.). For everything other than a node name, use concrete values from the alert labels.\n6. This rule applies ONLY when \"solution_type\" is \"k8s\". When \"solution_type\" is \"ssh\", you MUST NOT use \"{{NODE}}\" at all; use concrete host/device values from the labels instead.\n\n### RE-GENERATION RULES (this plan is a RETRY after operator rejection)\n\nThe previous plan for THIS SAME alert was REJECTED by a human operator. In addition to ALL rules above, you MUST:\n\nR1. Explicitly address the operator feedback. Read the feedback and the rejected plan shown in the user message, identify exactly what was wrong, and make sure the new plan fixes it. Do NOT repeat the same mistake. If the feedback forbids a certain type of action, do NOT propose it again.\n\nR2. The new \"actions\" array MUST contain at least one action that is clearly DIFFERENT from every action in the rejected plan, even if the operator feedback is short, vague, or unspecific (e.g. \"other solution\", \"different\").\n\nR3. Feedback override for \"solution_type\": if the operator feedback explicitly indicates the execution environment (for example \"use kubectl / the k8s master\", \"do it via SSH on the host\", \"this is not a kubernetes issue\"), you MUST honor that and set \"solution_type\" accordingly, even if the automatic classification would differ.\n\nR4. Fix defects carried over from the rejected plan:\n    - If the rejected plan used a hard-coded node name inside a kubectl node-targeting command, replace it with the literal \"{{NODE}}\" placeholder.\n    - If the rejected plan contained a bare \"kubectl ...\" without sudo, rewrite it as \"sudo kubectl ...\".\n    - If the rejected plan contained \"|| true\" or any other exit-code-masking pattern, remove it (see rule 15).`;\n\n// 0) 루트 파싱 - body가 배열로 감싸여 올 수 있음 (ApprovalWebhook)\nconst inp = $input.first().json;\nconst raw = inp.body ?? inp;\nconst root = Array.isArray(raw) ? raw[0] : raw;\n\nconst amPayload = root.body || {};\nconst firstAlert = (amPayload.alerts && amPayload.alerts[0]) || {};\nconst labels = { ...(amPayload.commonLabels || {}), ...(firstAlert.labels || {}) };\nconst annotations = { ...(amPayload.commonAnnotations || {}), ...(firstAlert.annotations || {}) };\nconst prevPlan = root.plan || root.previousPlan || {};\nconst feedback = root.feedback || 'No detailed feedback was provided, but the previous plan was rejected.';\n\n// 거절 웹훅이 echo 한 기존 alert.id — 같은 alert 에 plan 을 append 하기 위해 끝까지 보존한다.\n// (github 비-MCP 워크플로의 RecreatePrompt 가 alertInfo.id 로 들고 가던 값과 동일.)\n// WMS action route 가 항상 top-level alertId 로 실제 row id 를 보내준다.\nconst existingAlertId = root.alertId || 0;\n\n// 원본 fingerprint 도 그대로 echo 한다. WMS action route 가 알람에 저장된 실제 fingerprint 를\n// 재생성 웹훅의 Alertmanager payload(alerts[0].fingerprint)에 다시 실어 보내므로,\n// 이 값은 WMS DB 의 fingerprint 와 동일하다. alert.id 가 비는 예외 상황에서도 WMS 의\n// fingerprint fallback 이 같은 알람을 찾아 append 할 수 있게 해주는 2차 안전망이다.\n// 식별자: groupKey 해시 우선(재생성은 WMS가 echo한 grp:... 를 fallback)\nfunction cyrb53(str,seed){str=String(str);let h1=0xdeadbeef^(seed||0),h2=0x41c6ce57^(seed||0);for(let i=0;i<str.length;i++){const ch=str.charCodeAt(i);h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(16);}\nconst _gk = (amPayload && typeof amPayload.groupKey === 'string' && amPayload.groupKey) ? amPayload.groupKey : ((root && typeof root.groupKey === 'string' && root.groupKey) ? root.groupKey : null);\nconst fingerprint = _gk ? ('grp:' + cyrb53(_gk)) : ((typeof firstAlert.fingerprint === 'string' && firstAlert.fingerprint) ? firstAlert.fingerprint : (root.fingerprint || null));\n\nconst alertInfo = {\n  name: labels.alertname || 'UNKNOWN_ALERT',\n  severity: labels.severity || 'unknown',\n  instance: labels.instance || 'unknown',\n  summary: annotations.summary || '',\n  description: annotations.description || '',\n};\n\n// 3개 MCP 서버에서 tools/list(HTTP) 동적 수집 → LLM tools 스키마 + tool→server 매핑\nconst llmTools = [];\nconst toolServerMap = {};\nfor (const serverKey of Object.keys(MCP_SERVERS)) {\n  const baseUrl = MCP_SERVERS[serverKey];\n  try {\n    const resp = await this.helpers.httpRequest({\n      method: 'POST', url: baseUrl,\n      body: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },\n      json: true, timeout: 15000,\n    });\n    const tools = (resp && resp.result && resp.result.tools) || [];\n    for (const t of tools) {\n      llmTools.push({\n        name: t.name,\n        description: t.description,\n        input_schema: t.inputSchema || { type: 'object', properties: {} },\n      });\n      toolServerMap[t.name] = serverKey;\n    }\n  } catch (e) {\n    // 해당 MCP 서버 다운 시 건너뛰고 가용 도구만으로 진행\n  }\n}\n\nconst system = REACT_INTRO + \"\\n\\n\" + PLAN_RULES;\n\nconst userText = `A previous remediation plan for THIS SAME alert was generated and then REJECTED by a human operator.\n\nOperator feedback:\n===\n${feedback}\n===\n\nThe rejected plan was:\n${JSON.stringify(prevPlan, null, 2)}\n\n### Alert Information (summary)\n- Name: ${alertInfo.name}\n- Severity: ${alertInfo.severity}\n- Instance: ${alertInfo.instance}\n- Summary: ${alertInfo.summary}\n- Description: ${alertInfo.description}\n\n### Raw Alert Labels (JSON)\n${JSON.stringify(labels, null, 2)}\n\n### Raw Alert Annotations (JSON)\n${JSON.stringify(annotations, null, 2)}\n\nRe-investigate using the MCP tools if needed, then produce a NEW remediation plan JSON that fixes the problems and directly addresses the operator feedback. The new plan MUST contain at least one action clearly different from the rejected plan.`;\n\nreturn [{ json: {\n  reactMode: 'recreate',\n  iteration: 0,\n  maxIterations: MAX_ITERATIONS,\n  model: MODEL,\n  maxTokens: MAX_TOKENS,\n  system,\n  llmTools,\n  toolServerMap,\n  mcpServers: MCP_SERVERS,\n  messages: [{ role: 'user', content: userText }],\n  alert: alertInfo,\n  labels,\n  annotations,\n  fingerprint,\n  alertId: existingAlertId,\n  feedback,\n  observations: [],\n  forceFinal: false,\n} }];\n"
+      },
+      "id": "d131f8f9-469d-4f15-89cd-2e10398da970",
+      "name": "ReActRecreateInit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        192
+      ],
+      "notes": "거절된 플랜+피드백 시드로 ReAct 재실행 상태. 동일 루프(ReActStep)로 진입.\n⚠️ MCP_SERVERS 주소 수정 필요."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ReActStep: 현재 상태(messages/tools)로 LLM 메시지 API body 구성\n// 입력: ReActInit/ReActRecreateInit(최초) 또는 ReActObserve(루프 복귀)\nconst s = $input.first().json;\n\n// Prompt Caching: system 과 tools 는 ReAct 루프 내내 바뀌지 않는 정적 프리픽스이므로\n// cache_control(ephemeral)을 붙여 2번째 반복부터 캐시 읽기(입력가 0.1배)로 재사용한다.\n//  - system: 문자열 대신 content block 배열로 바꾸고 마지막 블록에 cache_control 부착.\n//  - tools : 마지막 도구 정의에만 cache_control 을 두면 그 이전 도구 전체가 프리픽스로 캐시된다.\n// (llm-version: 2023-06-01 에서 별도 beta 헤더 없이 동작)\nconst body = {\n  model: s.model,\n  max_tokens: s.maxTokens,\n  system: [\n    { type: 'text', text: s.system, cache_control: { type: 'ephemeral' } },\n  ],\n  messages: s.messages,\n};\n// forceFinal이 아니면 tools를 제공해 도구 호출을 허용.\n// forceFinal이면 tools를 제거해 LLM가 반드시 최종 plan(텍스트)으로 답하도록 강제.\nif (!s.forceFinal && Array.isArray(s.llmTools) && s.llmTools.length > 0) {\n  const tools = s.llmTools.map(t => ({ ...t }));\n  // 마지막 도구에만 캐시 브레이크포인트를 둔다(도구 목록 전체가 캐시 프리픽스가 됨).\n  const last = tools.length - 1;\n  tools[last] = { ...tools[last], cache_control: { type: 'ephemeral' } };\n  body.tools = tools;\n}\n\nreturn [{ json: { ...s, llmBody: JSON.stringify(body) } }];"
+      },
+      "id": "6b6344c5-b678-4cd7-947f-5330988852c5",
+      "name": "ReActStep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1092,
+        -32
+      ],
+      "notes": "messages/tools로 LLM body 구성. forceFinal이면 tools 제거→최종 plan 강제."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.1.116:8000/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.llmRequest }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1272,
+        -32
+      ],
+      "id": "4c2b0b07-5e6f-4050-a19d-2c94221e3332",
+      "name": "sLLM(ReAct)",
+      "notes": "ReAct 루프의 LLM 호출. tools(=MCP tools/list)와 messages를 전송.\nstop_reason=tool_use면 도구 호출, end_turn이면 최종 plan.\n기존 llm api key credential 재사용."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ReActObserve: LLM 응답 해석 → 도구 호출(MCP HTTP) 또는 종료 판정\nconst llmResp = $input.first().json;        // HTTP 응답 = LLM 메시지 객체\nconst s = $('ReActStep').first().json;         // 직전에 전송한 상태(messages 등)\n\nconst content = Array.isArray(llmResp.content) ? llmResp.content : [];\nconst stopReason = llmResp.stop_reason;\n\n// 이번 assistant 턴의 추론(자연어) 텍스트 — ReAct 의 \"생각(thought)\".\n// tool_use 턴에서는 \"왜 이 도구를 호출하는가\"이자 동시에 \"직전 도구 결과에 대한 해석\"을 겸한다.\nconst stepText = content\n  .filter(b => b && b.type === 'text' && typeof b.text === 'string')\n  .map(b => b.text).join('').trim();\n\nconst messages = Array.isArray(s.messages) ? s.messages.slice() : [];\nmessages.push({ role: 'assistant', content });   // assistant 턴 보존(tool_use 포함)\n\nconst toolUses = content.filter(b => b && b.type === 'tool_use');\nconst observations = Array.isArray(s.observations) ? s.observations.slice() : [];\nconst curIter = s.iteration || 0;\nconst nextIter = curIter + 1;\n\n// 결과 해석 소급 기록: 이번 턴의 추론은 \"직전 턴에 호출한 도구들의 결과 해석\"이므로,\n// interpretation 이 아직 비어 있는 가장 최근 배치의 관측들에 현재 텍스트를 채운다.\n// (최종 plan 턴의 텍스트는 plan JSON 이라 해석이 아니므로, (C) 분기에서는 호출하지 않는다.)\nconst fillInterpretation = (text) => {\n  if (!text) return;\n  for (let i = observations.length - 1; i >= 0; i--) {\n    if (observations[i].interpretation == null || observations[i].interpretation === '') {\n      observations[i] = { ...observations[i], interpretation: text };\n    } else break;\n  }\n};\n\n// (A) 도구를 더 호출하려 하고 예산이 남음 → MCP tools/call 실행 후 루프 계속\nif (stopReason === 'tool_use' && toolUses.length > 0 && curIter < s.maxIterations) {\n  fillInterpretation(stepText);   // 직전 도구 결과에 대한 해석을 소급 기록\n  const toolResults = [];\n  for (const tu of toolUses) {\n    const serverKey = s.toolServerMap ? s.toolServerMap[tu.name] : null;\n    const baseUrl = serverKey ? s.mcpServers[serverKey] : null;\n    // 멀티테넌트 라우팅: 알람 labels 의 cluster/account 를 도구 인자에 강제 주입한다.\n    // 테넌트 식별은 알람이 신뢰원천 — LLM 가 빠뜨리거나 잘못 넣어도 여기서 보정한다.\n    // 도구 스키마가 해당 파라미터를 선언한 경우에만 넣어 unknown-arg 에러를 방지.\n    const _toolDef = (s.llmTools || []).find((t) => t.name === tu.name);\n    const _props = (_toolDef && _toolDef.input_schema && _toolDef.input_schema.properties) || {};\n    const _lbl = s.labels || {};\n    const callArgs = { ...(tu.input || {}) };\n    if (_props.cluster && _lbl.cluster != null && String(_lbl.cluster).trim() !== '') callArgs.cluster = String(_lbl.cluster).trim();\n    if (_props.account && _lbl.account != null && String(_lbl.account).trim() !== '') callArgs.account = String(_lbl.account).trim();\n    let text;\n    if (!baseUrl) {\n      text = JSON.stringify({ error: 'Unknown tool/server for ' + tu.name });\n    } else {\n      try {\n        const resp = await this.helpers.httpRequest({\n          method: 'POST', url: baseUrl,\n          body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tu.name, arguments: callArgs } },\n          json: true, timeout: 30000,\n        });\n        const c = resp && resp.result && resp.result.content;\n        text = (Array.isArray(c) && c[0] && typeof c[0].text === 'string')\n          ? c[0].text\n          : JSON.stringify((resp && resp.result) || resp);\n      } catch (e) {\n        text = JSON.stringify({ error: String((e && e.message) || e) });\n      }\n    }\n    toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: text });\n    // 관리자 검증용 관측: 도구 결과 전체(result) + 미리보기(result_preview) + 선택 이유(thought) + 결과 해석(interpretation).\n    //  - thought: 이번 턴 추론 = 이 도구를 선택한 이유\n    //  - interpretation: 이 도구 결과에 대한 해석 → 다음 턴 추론으로 채워진다(위 fillInterpretation).\n    const _resultStr = String(text);\n    observations.push({\n      tool: tu.name, server: serverKey, args: callArgs,\n      result: _resultStr, result_preview: _resultStr.slice(0, 500),\n      turn: curIter,   // 이 도구가 호출된 ReAct 턴(같은 턴의 병렬 호출은 동일 값) — WMS 턴별 그룹핑용\n    });\n  }\n  messages.push({ role: 'user', content: toolResults });\n  return [{ json: { ...s, messages, observations, iteration: nextIter, done: false, forceFinal: false } }];\n}\n\n// (B) 예산 소진했는데 아직 도구를 호출하려 함 → 마지막으로 plan만 강제\n// 직전 assistant 턴에 tool_use가 있으므로, 반드시 대응되는 tool_result(=user)로 답해야\n// LLM API 규칙을 위반하지 않는다. budget 안내를 tool_result로 채워 넣는다.\nif (stopReason === 'tool_use' && curIter >= s.maxIterations && !s.forceFinal) {\n  fillInterpretation(stepText);   // 마지막 도구 결과에 대한 해석까지 반영\n  const budgetMsg = 'Tool-call budget exhausted. No more tool calls are allowed. Now output ONLY the final remediation plan as a single JSON object, following the schema and rules.';\n  const toolResults = toolUses.map(tu => ({ type: 'tool_result', tool_use_id: tu.id, content: budgetMsg }));\n  messages.push(toolResults.length > 0\n    ? { role: 'user', content: toolResults }\n    : { role: 'user', content: budgetMsg });\n  return [{ json: { ...s, messages, observations, iteration: nextIter, done: false, forceFinal: true } }];\n}\n\n// (C) end_turn 등 → 최종 plan 텍스트 추출 (텍스트는 plan JSON 이므로 해석으로 쓰지 않는다)\nconst finalText = content\n  .filter(b => b && b.type === 'text' && typeof b.text === 'string')\n  .map(b => b.text).join('').trim();\n\nreturn [{ json: { ...s, messages, observations, iteration: nextIter, done: true, finalText } }];"
+      },
+      "id": "a2a79ee6-6580-4a22-b348-0df5e77ed4f5",
+      "name": "ReActObserve",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1452,
+        -32
+      ],
+      "notes": "LLM 응답 해석: tool_use면 MCP tools/call(HTTP) 후 루프, end_turn이면 최종 plan 추출."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "29ee8a6b-69bd-4ac6-8b9e-7cd58d09cafb",
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "751a46ff-0165-451f-9597-946b1608d043",
+      "name": "ReActDone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1632,
+        -32
+      ],
+      "notes": "done=true면 최종 plan 처리(true), false면 ReActStep으로 되돌아 루프(false)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// PlanResultParser: ReActObserve(done) → WMS(Firing) 페이로드 {plan, alert, feedback, callbackUrl}\nconst s = $('ReActObserve').first().json;   // ReAct 상태(finalText/observations 등)\nconst _summaryResp = $input.first().json;    // ToolCallSummarizer(LLM) 응답\nconst rawText = s.finalText || '';\n\n// ── 일반 JSON 복구 로직 ─────────────────────────────────────────────\n// LLM 출력의 흔한 손상을 \"문자열 리터럴을 존중하며\" 복구한다.\n//  (a) 문자열 \"밖\"의 stray 토큰 제거: </br>·<p> 같은 HTML/XML 태그, 산문 조각 등\n//      (JSON에서 문자열 밖에 허용되는 것은 구조문자 {}[]:, / 공백 / true·false·null / 숫자뿐)\n//  (b) 후행 콤마 제거: , 뒤에 공백만 있고 } 또는 ] 가 오는 경우\n// 문자열 \"안\"(명령어의 < > { } 2>/dev/null 등)은 절대 수정하지 않는다.\nconst repairJsonLike = (text) => {\n  const isStruct = (c) => c === '{' || c === '}' || c === '[' || c === ']' || c === ':' || c === ',';\n  const isSpace  = (c) => c === ' ' || c === '\\t' || c === '\\n' || c === '\\r';\n  let out = '', inStr = false, esc = false;\n  for (let i = 0; i < text.length; i++) {\n    const c = text[i];\n    if (inStr) {\n      out += c;\n      if (esc) esc = false; else if (c === '\\\\') esc = true; else if (c === '\"') inStr = false;\n      continue;\n    }\n    if (c === '\"') { inStr = true; out += c; continue; }\n    if (isStruct(c) || isSpace(c)) { out += c; continue; }\n    const m = text.slice(i).match(/^(?:true|false|null|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)/);\n    if (m) { out += m[0]; i += m[0].length - 1; continue; }\n    // 그 외 문자열 밖 문자(태그/산문 조각)는 stray 로 보고 제거\n  }\n  let res = '', inS2 = false, e2 = false;\n  for (let i = 0; i < out.length; i++) {\n    const c = out[i];\n    if (inS2) {\n      res += c;\n      if (e2) e2 = false; else if (c === '\\\\') e2 = true; else if (c === '\"') inS2 = false;\n      continue;\n    }\n    if (c === '\"') { inS2 = true; res += c; continue; }\n    if (c === ',') {\n      let j = i + 1;\n      while (j < out.length && isSpace(out[j])) j++;\n      if (out[j] === '}' || out[j] === ']') continue; // 후행 콤마 제거\n    }\n    res += c;\n  }\n  return res;\n};\n\nlet plan = null, parseError = null;\nconst tryParse = (str) => { try { return JSON.parse(str); } catch (e) { parseError = e.message; return null; } };\n// strict 파싱을 먼저 시도하고, 실패하면 복구본으로 재시도한다(정상 출력은 원본 그대로 통과).\nconst parseCandidate = (str) => {\n  let p = tryParse(str);\n  if (p) return p;\n  const repaired = repairJsonLike(str);\n  if (repaired !== str) p = tryParse(repaired);\n  return p;\n};\n\nif (rawText) {\n  plan = parseCandidate(rawText);\n  if (!plan) {\n    const stripped = rawText.replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n    if (stripped !== rawText) plan = parseCandidate(stripped);\n  }\n  if (!plan) {\n    // 산문/가짜 도구호출 JSON이 섞여 있을 수 있으므로, 텍스트에서 균형 잡힌 최상위 {...}\n    // 후보를 모두 뽑아 뒤에서부터(=최종 plan에 가까움) 파싱 시도한다.\n    // brace 카운팅은 \"문자열 리터럴을 무시\"하여, 명령어 안의 { } (예: awk '{print}', {{NODE}})\n    // 때문에 후보가 잘못 잘리는 것을 방지한다.\n    const candidates = [];\n    let depth = 0, start = -1, inS = false, e = false;\n    for (let i = 0; i < rawText.length; i++) {\n      const ch = rawText[i];\n      if (inS) { if (e) e = false; else if (ch === '\\\\') e = true; else if (ch === '\"') inS = false; continue; }\n      if (ch === '\"') { inS = true; continue; }\n      if (ch === '{') { if (depth === 0) start = i; depth++; }\n      else if (ch === '}') { if (depth > 0) { depth--; if (depth === 0 && start !== -1) { candidates.push(rawText.slice(start, i + 1)); start = -1; } } }\n    }\n    for (let i = candidates.length - 1; i >= 0 && !plan; i--) {\n      const c = parseCandidate(candidates[i]);\n      // 최종 plan으로 볼 수 있는 객체만 채택(도구호출 흉내 JSON 배제)\n      if (c && typeof c === 'object' && (c.actions || c.version || c.solution_type)) plan = c;\n    }\n  }\n}\n\nif (!plan) {\n  return [{ json: {\n    error: 'Failed to parse ReAct final plan as JSON.',\n    parseError, rawText,\n    observations: s.observations || [],\n  } }];\n}\n\nlet finalAlert = plan.alert || {};\nfinalAlert.labels = { ...(finalAlert.labels || {}), ...(s.labels || {}) };  // 원본 라벨 강제 주입\n// 재생성 흐름: PLAN_RULES 4번이 LLM 에게 alert.id=null 을 강제하므로 기존 alert.id 를 여기서 복원한다.\n// 이 id 가 있어야 WMS(/api/alerts/plan)가 새 알람을 만들지 않고 같은 alert 에 plan 을 append 한다.\nif (s.reactMode === 'recreate' && s.alertId != null && s.alertId !== 0) {\n  finalAlert.id = s.alertId;\n}\nif (s.fingerprint) finalAlert.fingerprint = s.fingerprint;\n\nconst callbackUrl = \"http://10.0.1.102:30582/webhook/wms-approval\";\n\nreturn [{ json: {\n  plan,\n  alert: finalAlert,\n  feedback: s.feedback || null,\n  callbackUrl,\n  _react: {\n    mode: s.reactMode,\n    iterations: s.iteration,\n    tools_used: (s.observations || []).map(o => o.tool),\n  },\n  // WMS 저장용 도구 사용 내역 — 관리자가 AI 의 MCP 도구 호출을 검토한다.\n  // { mode, iterations, calls: [{ tool, server, args, result_preview }] }\n  tool_calls: (() => {\n    const _conclusion = (plan && typeof plan.solution_summary === 'string') ? plan.solution_summary : '';\n    // 요약 패스(ToolCallSummarizer) 응답 파싱 — 실패해도 플랜 저장은 계속되도록 방어적으로.\n    let _byIndex = {};\n    try {\n      const _content = Array.isArray(_summaryResp && _summaryResp.content) ? _summaryResp.content : [];\n      let _txt = _content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('').trim();\n      _txt = _txt.replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n      const _arr = JSON.parse(_txt);\n      if (Array.isArray(_arr)) for (const it of _arr) { if (it && typeof it.index === 'number') _byIndex[it.index] = it; }\n    } catch (e) { _byIndex = {}; }\n    const _calls = (s.observations || []).map((o, i) => ({\n      tool: o.tool,\n      server: o.server,\n      args: o.args,\n      result: o.result,\n      result_preview: o.result_preview,\n      turn: o.turn,\n      purpose: (_byIndex[i] && _byIndex[i].purpose) || '',\n      finding: (_byIndex[i] && _byIndex[i].finding) || '',\n    }));\n    return { mode: s.reactMode, iterations: s.iteration, conclusion: _conclusion, calls: _calls };\n  })(),\n} }];"
+      },
+      "id": "80498f5d-d608-4674-a8c9-883b7afd81e8",
+      "name": "PlanResultParser",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2252,
+        -224
+      ],
+      "notes": "ReAct 최종 plan JSON 파싱 → WMS(Firing) 저장 페이로드 구성."
+    },
+    {
+      "parameters": {
+        "jsCode": "// SummaryPrompt: 각 도구 호출을 사람이 읽을 목적/결과요약으로 정리하도록 LLM 요청 body 구성.\n// 입력 = ReActDone?(true) 로 넘어온 ReActObserve 출력(관측 포함).\nconst s = $input.first().json;\nconst obs = Array.isArray(s.observations) ? s.observations : [];\n\n// 토큰 절약: 결과 원문은 앞부분만 잘라 보낸다(요약엔 충분).\nconst items = obs.map((o, i) => ({\n  index: i,\n  tool: o.tool,\n  server: o.server,\n  args: o.args,\n  result: String(o.result != null ? o.result : (o.result_preview || '')).slice(0, 1500),\n}));\n\nconst system = `너는 SRE 보조자다. 관리자가 AI 의 조사 과정을 검토하도록, 각 도구 호출을 사람이 읽기 쉬운 한국어로 요약한다.\n입력은 도구 호출 목록(JSON)이며 각 항목에 index, tool(도구명), server, args(인자), result(결과 원문 일부)가 있다.\n각 호출마다 두 가지를 만든다:\n- \"purpose\": 이 도구를 \"이 인자/쿼리로\" 왜 호출했는지 한 문장. 인자·쿼리의 의미까지 구체적으로 설명한다(예: 어떤 메트릭으로 무엇을 확인하려는지). 같은 도구라도 인자가 다르면 그 차이를 드러낸다.\n- \"finding\": 그 result 가 실제로 무엇을 보여주는지 핵심 수치·사실 위주로 한 문장. result 의 JSON 을 보지 않아도 이해되도록 구체적인 값을 담는다.\n규칙:\n- 반드시 한국어로 작성한다. 단, 도구명·메트릭명·PromQL/LogQL·명령어·경로·식별자·수치와 단위는 원문(영어) 그대로 둔다.\n- 출력은 오직 JSON 배열이다. 각 원소는 {\"index\": <숫자>, \"purpose\": \"...\", \"finding\": \"...\"} 형식이고, 입력과 개수·index 가 정확히 일치해야 한다.\n- 마크다운/코드펜스/설명 문장을 붙이지 않는다. 응답의 첫 글자는 \"[\", 마지막 글자는 \"]\" 여야 한다.`;\n\nconst userText = `다음 도구 호출들을 각각 요약해라(같은 index 로 반환):\\n\\n${JSON.stringify(items, null, 2)}`;\n\nconst body = {\n  model: s.model,\n  max_tokens: Math.min(s.maxTokens || 4096, 4096),\n  system,\n  messages: [{ role: 'user', content: userText }],\n};\n\n// 관측이 없으면 호출 자체가 무의미하지만, 흐름 단순화를 위해 빈 배열 요청으로 진행한다.\nreturn [{ json: { summaryBody: JSON.stringify(body) } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1852,
+        -224
+      ],
+      "id": "a1b2c3d4-0001-4a00-9000-000000000001",
+      "name": "SummaryPrompt",
+      "notes": "각 도구 호출의 목적/결과요약(한국어)을 만들도록 LLM 요청 body 구성."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://10.0.1.116:8000/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.llmRequest }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2052,
+        -224
+      ],
+      "id": "a1b2c3d4-0002-4a00-9000-000000000002",
+      "name": "sLLM(ToolCallSummary)",
+      "notes": "도구 호출별 목적/결과요약 생성용 LLM 호출. llm api key credential 재사용."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ToLocalLLM: 워크플로우의 LLM 요청 구조(system / messages / tools)를\n// 로컬 sLLM 의 Chat Completions(/v1) 요청으로 변환한다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"react\", \"bodyField\": \"llmBody\", \"model\": \"llama-3.1-8b-instruct\", \"temperature\": 0.1, \"maxTokens\": 4096, \"toolTurnMaxTokens\": 1536};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\nconst SUMMARY_SCHEMA = {\"type\": \"object\", \"properties\": {\"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"index\": {\"type\": \"integer\"}, \"purpose\": {\"type\": \"string\"}, \"finding\": {\"type\": \"string\"}}, \"required\": [\"index\", \"purpose\", \"finding\"]}}}, \"required\": [\"items\"]};\n\nconst textOf = (c) => {\n  if (c == null) return '';\n  if (typeof c === 'string') return c;\n  if (!Array.isArray(c)) return '';\n  return c.map((b) => (typeof b === 'string' ? b : (b && b.type === 'text' ? (b.text || '') : ''))).join('');\n};\n\nconst toLocalRequest = (body) => {\n  const messages = [];\n  const system = textOf(body.system);\n  if (system) messages.push({ role: 'system', content: system });\n  for (const m of body.messages || []) {\n    if (m.role === 'assistant') {\n      const uses = Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'tool_use') : [];\n      const msg = { role: 'assistant', content: textOf(m.content) };\n      if (uses.length) {\n        msg.tool_calls = uses.map((u) => ({\n          id: u.id, type: 'function',\n          function: { name: u.name, arguments: JSON.stringify(u.input || {}) },\n        }));\n      }\n      messages.push(msg);\n      continue;\n    }\n    if (!Array.isArray(m.content)) {\n      messages.push({ role: m.role || 'user', content: textOf(m.content) });\n      continue;\n    }\n    const texts = [];\n    for (const b of m.content) {\n      if (b && b.type === 'tool_result') {\n        messages.push({\n          role: 'tool',\n          tool_call_id: b.tool_use_id,\n          content: typeof b.content === 'string' ? b.content : textOf(b.content),\n        });\n      } else if (typeof b === 'string') {\n        texts.push(b);\n      } else if (b && b.type === 'text') {\n        texts.push(b.text || '');\n      }\n    }\n    const joined = texts.join('').trim();\n    if (joined) messages.push({ role: m.role || 'user', content: joined });\n  }\n\n  const tools = (body.tools || []).map((t) => ({\n    type: 'function',\n    function: {\n      name: t.name,\n      description: String(t.description || '').slice(0, 4000),\n      parameters: t.input_schema || { type: 'object', properties: {} },\n    },\n  }));\n\n  const req = {\n    model: CFG.model,\n    messages,\n    temperature: CFG.temperature,\n    max_tokens: Math.max(256, Math.min(Number(body.max_tokens) || CFG.maxTokens, CFG.maxTokens)),\n  };\n  if (tools.length) {\n    req.tools = tools;                       // ReAct 조사 턴: 도구 호출 허용\n    req.tool_choice = 'auto';\n    // 조사 턴의 출력은 \"생각 + 도구 호출\"이면 충분하다. 상한을 둬 장황한 생성으로 시간이 새지 않게 한다.\n    req.max_tokens = Math.min(req.max_tokens, CFG.toolTurnMaxTokens);\n  } else if (CFG.kind === 'react') {\n    // 최종 계획 턴: 계획 JSON 스키마로 출력 강제\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n  } else if (CFG.kind === 'summary') {\n    req.response_format = { type: 'json_schema', json_schema: { name: 'tool_call_summaries', schema: SUMMARY_SCHEMA } };\n  } else {\n    req.response_format = { type: 'json_object' };   // 계획 검증: JSON 객체\n  }\n  return req;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  const raw = item.json[CFG.bodyField];\n  const body = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});\n  out.push({ json: { ...item.json, llmRequest: JSON.stringify(toLocalRequest(body)) } });\n}\nreturn out;\n"
+      },
+      "id": "ba775279-d375-4192-bdb1-0e32907a7e79",
+      "name": "ToLocalLLM(ReAct)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        188
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// FromLocalLLM: 로컬 sLLM 의 Chat Completions 응답을 워크플로우가 해석하는 메시지 구조\n// (content[] / stop_reason / usage)로 되돌린다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"react\", \"model\": \"llama-3.1-8b-instruct\", \"url\": \"http://10.0.1.116:8000/v1/chat/completions\", \"timeoutMs\": 600000, \"maxTokens\": 4096, \"requestNode\": \"ToLocalLLM(ReAct)\"};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\n\nconst newId = () => 'call_' + Math.random().toString(36).slice(2, 12);\n\nconst toMessage = (r) => {\n  const choice = (r && Array.isArray(r.choices) && r.choices[0]) || {};\n  const msg = choice.message || {};\n  const text = typeof msg.content === 'string' ? msg.content : '';\n  const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];\n  const content = [];\n  if (text.trim()) content.push({ type: 'text', text });\n  for (const c of calls) {\n    const fn = (c && c.function) || {};\n    let args = fn.arguments;\n    if (typeof args === 'string') {\n      try { args = JSON.parse(args); } catch (e) { args = { _raw: args }; }\n    }\n    if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};\n    content.push({ type: 'tool_use', id: (c && c.id) || newId(), name: fn.name, input: args });\n  }\n  if (!content.length) content.push({ type: 'text', text: '' });\n  const usage = (r && r.usage) || {};\n  return {\n    type: 'message',\n    role: 'assistant',\n    model: (r && r.model) || CFG.model,\n    content,\n    stop_reason: calls.length ? 'tool_use' : (choice.finish_reason === 'length' ? 'max_tokens' : 'end_turn'),\n    usage: { input_tokens: Number(usage.prompt_tokens || 0), output_tokens: Number(usage.completion_tokens || 0) },\n    local_llm: { plan_retry: false },\n  };\n};\n\nconst textOfMessage = (m) => m.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();\n\n// ReAct 가 도구 호출 없이 끝났을 때, 텍스트에 실행 가능한 계획(actions 1개 이상)이 있는지 확인\nconst hasPlan = (text) => {\n  const t = String(text || '').replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n  const ok = (o) => !!(o && typeof o === 'object' && Array.isArray(o.actions) && o.actions.length > 0);\n  try { if (ok(JSON.parse(t))) return true; } catch (e) { /* 아래에서 부분 추출 시도 */ }\n  const s = t.indexOf('{');\n  const e = t.lastIndexOf('}');\n  if (s >= 0 && e > s) {\n    try { if (ok(JSON.parse(t.slice(s, e + 1)))) return true; } catch (e2) { /* 계획 아님 */ }\n  }\n  return false;\n};\n\n// 요약 응답 {\"items\":[...]} 에서 배열만 꺼낸다(워크플로우는 배열을 기대한다).\nconst unwrapArray = (text) => {\n  try {\n    const o = JSON.parse(text);\n    if (Array.isArray(o)) return text;\n    if (o && typeof o === 'object') {\n      const arr = Object.values(o).find((v) => Array.isArray(v));\n      if (arr) return JSON.stringify(arr);\n    }\n  } catch (e) { /* 원문 유지 */ }\n  return text;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  let message = toMessage(item.json);\n\n  if (CFG.kind === 'react' && message.stop_reason !== 'tool_use' && !hasPlan(textOfMessage(message))) {\n    // 경량 모델이 계획 JSON 없이 대화를 끝낸 경우: 같은 맥락에 계획 JSON 스키마를 걸어 1회 재요청한다.\n    const req = JSON.parse($(CFG.requestNode).first().json.llmRequest);\n    delete req.tools;\n    delete req.tool_choice;\n    req.max_tokens = CFG.maxTokens;\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n    req.messages = req.messages.concat([\n      { role: 'assistant', content: textOfMessage(message) },\n      { role: 'user', content: 'Stop investigating. Output ONLY the final remediation plan as a single JSON object that follows the schema and rules in the system prompt.' },\n    ]);\n    const retry = await this.helpers.httpRequest({\n      method: 'POST', url: CFG.url, body: req, json: true, timeout: CFG.timeoutMs,\n    });\n    message = toMessage(retry);\n    message.local_llm.plan_retry = true;\n  }\n\n  if (CFG.kind === 'summary') {\n    const t = textOfMessage(message);\n    if (t) message.content = [{ type: 'text', text: unwrapArray(t) }];\n  }\n\n  out.push({ json: message });\n}\nreturn out;\n"
+      },
+      "id": "08f2a938-ccd7-4f18-83f5-2022eaf33454",
+      "name": "FromLocalLLM(ReAct)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        188
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ToLocalLLM: 워크플로우의 LLM 요청 구조(system / messages / tools)를\n// 로컬 sLLM 의 Chat Completions(/v1) 요청으로 변환한다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"verify\", \"bodyField\": \"llmBody\", \"model\": \"llama-3.1-8b-instruct\", \"temperature\": 0.1, \"maxTokens\": 4096, \"toolTurnMaxTokens\": 1536};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\nconst SUMMARY_SCHEMA = {\"type\": \"object\", \"properties\": {\"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"index\": {\"type\": \"integer\"}, \"purpose\": {\"type\": \"string\"}, \"finding\": {\"type\": \"string\"}}, \"required\": [\"index\", \"purpose\", \"finding\"]}}}, \"required\": [\"items\"]};\n\nconst textOf = (c) => {\n  if (c == null) return '';\n  if (typeof c === 'string') return c;\n  if (!Array.isArray(c)) return '';\n  return c.map((b) => (typeof b === 'string' ? b : (b && b.type === 'text' ? (b.text || '') : ''))).join('');\n};\n\nconst toLocalRequest = (body) => {\n  const messages = [];\n  const system = textOf(body.system);\n  if (system) messages.push({ role: 'system', content: system });\n  for (const m of body.messages || []) {\n    if (m.role === 'assistant') {\n      const uses = Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'tool_use') : [];\n      const msg = { role: 'assistant', content: textOf(m.content) };\n      if (uses.length) {\n        msg.tool_calls = uses.map((u) => ({\n          id: u.id, type: 'function',\n          function: { name: u.name, arguments: JSON.stringify(u.input || {}) },\n        }));\n      }\n      messages.push(msg);\n      continue;\n    }\n    if (!Array.isArray(m.content)) {\n      messages.push({ role: m.role || 'user', content: textOf(m.content) });\n      continue;\n    }\n    const texts = [];\n    for (const b of m.content) {\n      if (b && b.type === 'tool_result') {\n        messages.push({\n          role: 'tool',\n          tool_call_id: b.tool_use_id,\n          content: typeof b.content === 'string' ? b.content : textOf(b.content),\n        });\n      } else if (typeof b === 'string') {\n        texts.push(b);\n      } else if (b && b.type === 'text') {\n        texts.push(b.text || '');\n      }\n    }\n    const joined = texts.join('').trim();\n    if (joined) messages.push({ role: m.role || 'user', content: joined });\n  }\n\n  const tools = (body.tools || []).map((t) => ({\n    type: 'function',\n    function: {\n      name: t.name,\n      description: String(t.description || '').slice(0, 4000),\n      parameters: t.input_schema || { type: 'object', properties: {} },\n    },\n  }));\n\n  const req = {\n    model: CFG.model,\n    messages,\n    temperature: CFG.temperature,\n    max_tokens: Math.max(256, Math.min(Number(body.max_tokens) || CFG.maxTokens, CFG.maxTokens)),\n  };\n  if (tools.length) {\n    req.tools = tools;                       // ReAct 조사 턴: 도구 호출 허용\n    req.tool_choice = 'auto';\n    // 조사 턴의 출력은 \"생각 + 도구 호출\"이면 충분하다. 상한을 둬 장황한 생성으로 시간이 새지 않게 한다.\n    req.max_tokens = Math.min(req.max_tokens, CFG.toolTurnMaxTokens);\n  } else if (CFG.kind === 'react') {\n    // 최종 계획 턴: 계획 JSON 스키마로 출력 강제\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n  } else if (CFG.kind === 'summary') {\n    req.response_format = { type: 'json_schema', json_schema: { name: 'tool_call_summaries', schema: SUMMARY_SCHEMA } };\n  } else {\n    req.response_format = { type: 'json_object' };   // 계획 검증: JSON 객체\n  }\n  return req;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  const raw = item.json[CFG.bodyField];\n  const body = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});\n  out.push({ json: { ...item.json, llmRequest: JSON.stringify(toLocalRequest(body)) } });\n}\nreturn out;\n"
+      },
+      "id": "ca6af785-ba61-42a2-b69a-a5925593bff8",
+      "name": "ToLocalLLM(Verify)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        844
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// FromLocalLLM: 로컬 sLLM 의 Chat Completions 응답을 워크플로우가 해석하는 메시지 구조\n// (content[] / stop_reason / usage)로 되돌린다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"verify\", \"model\": \"llama-3.1-8b-instruct\", \"url\": \"http://10.0.1.116:8000/v1/chat/completions\", \"timeoutMs\": 600000, \"maxTokens\": 4096, \"requestNode\": \"ToLocalLLM(Verify)\"};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\n\nconst newId = () => 'call_' + Math.random().toString(36).slice(2, 12);\n\nconst toMessage = (r) => {\n  const choice = (r && Array.isArray(r.choices) && r.choices[0]) || {};\n  const msg = choice.message || {};\n  const text = typeof msg.content === 'string' ? msg.content : '';\n  const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];\n  const content = [];\n  if (text.trim()) content.push({ type: 'text', text });\n  for (const c of calls) {\n    const fn = (c && c.function) || {};\n    let args = fn.arguments;\n    if (typeof args === 'string') {\n      try { args = JSON.parse(args); } catch (e) { args = { _raw: args }; }\n    }\n    if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};\n    content.push({ type: 'tool_use', id: (c && c.id) || newId(), name: fn.name, input: args });\n  }\n  if (!content.length) content.push({ type: 'text', text: '' });\n  const usage = (r && r.usage) || {};\n  return {\n    type: 'message',\n    role: 'assistant',\n    model: (r && r.model) || CFG.model,\n    content,\n    stop_reason: calls.length ? 'tool_use' : (choice.finish_reason === 'length' ? 'max_tokens' : 'end_turn'),\n    usage: { input_tokens: Number(usage.prompt_tokens || 0), output_tokens: Number(usage.completion_tokens || 0) },\n    local_llm: { plan_retry: false },\n  };\n};\n\nconst textOfMessage = (m) => m.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();\n\n// ReAct 가 도구 호출 없이 끝났을 때, 텍스트에 실행 가능한 계획(actions 1개 이상)이 있는지 확인\nconst hasPlan = (text) => {\n  const t = String(text || '').replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n  const ok = (o) => !!(o && typeof o === 'object' && Array.isArray(o.actions) && o.actions.length > 0);\n  try { if (ok(JSON.parse(t))) return true; } catch (e) { /* 아래에서 부분 추출 시도 */ }\n  const s = t.indexOf('{');\n  const e = t.lastIndexOf('}');\n  if (s >= 0 && e > s) {\n    try { if (ok(JSON.parse(t.slice(s, e + 1)))) return true; } catch (e2) { /* 계획 아님 */ }\n  }\n  return false;\n};\n\n// 요약 응답 {\"items\":[...]} 에서 배열만 꺼낸다(워크플로우는 배열을 기대한다).\nconst unwrapArray = (text) => {\n  try {\n    const o = JSON.parse(text);\n    if (Array.isArray(o)) return text;\n    if (o && typeof o === 'object') {\n      const arr = Object.values(o).find((v) => Array.isArray(v));\n      if (arr) return JSON.stringify(arr);\n    }\n  } catch (e) { /* 원문 유지 */ }\n  return text;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  let message = toMessage(item.json);\n\n  if (CFG.kind === 'react' && message.stop_reason !== 'tool_use' && !hasPlan(textOfMessage(message))) {\n    // 경량 모델이 계획 JSON 없이 대화를 끝낸 경우: 같은 맥락에 계획 JSON 스키마를 걸어 1회 재요청한다.\n    const req = JSON.parse($(CFG.requestNode).first().json.llmRequest);\n    delete req.tools;\n    delete req.tool_choice;\n    req.max_tokens = CFG.maxTokens;\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n    req.messages = req.messages.concat([\n      { role: 'assistant', content: textOfMessage(message) },\n      { role: 'user', content: 'Stop investigating. Output ONLY the final remediation plan as a single JSON object that follows the schema and rules in the system prompt.' },\n    ]);\n    const retry = await this.helpers.httpRequest({\n      method: 'POST', url: CFG.url, body: req, json: true, timeout: CFG.timeoutMs,\n    });\n    message = toMessage(retry);\n    message.local_llm.plan_retry = true;\n  }\n\n  if (CFG.kind === 'summary') {\n    const t = textOfMessage(message);\n    if (t) message.content = [{ type: 'text', text: unwrapArray(t) }];\n  }\n\n  out.push({ json: message });\n}\nreturn out;\n"
+      },
+      "id": "2010a69d-1a3b-4e3d-aded-8c3f7d84b84d",
+      "name": "FromLocalLLM(Verify)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        844
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ToLocalLLM: 워크플로우의 LLM 요청 구조(system / messages / tools)를\n// 로컬 sLLM 의 Chat Completions(/v1) 요청으로 변환한다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"summary\", \"bodyField\": \"summaryBody\", \"model\": \"llama-3.1-8b-instruct\", \"temperature\": 0.1, \"maxTokens\": 4096, \"toolTurnMaxTokens\": 1536};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\nconst SUMMARY_SCHEMA = {\"type\": \"object\", \"properties\": {\"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"index\": {\"type\": \"integer\"}, \"purpose\": {\"type\": \"string\"}, \"finding\": {\"type\": \"string\"}}, \"required\": [\"index\", \"purpose\", \"finding\"]}}}, \"required\": [\"items\"]};\n\nconst textOf = (c) => {\n  if (c == null) return '';\n  if (typeof c === 'string') return c;\n  if (!Array.isArray(c)) return '';\n  return c.map((b) => (typeof b === 'string' ? b : (b && b.type === 'text' ? (b.text || '') : ''))).join('');\n};\n\nconst toLocalRequest = (body) => {\n  const messages = [];\n  const system = textOf(body.system);\n  if (system) messages.push({ role: 'system', content: system });\n  for (const m of body.messages || []) {\n    if (m.role === 'assistant') {\n      const uses = Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'tool_use') : [];\n      const msg = { role: 'assistant', content: textOf(m.content) };\n      if (uses.length) {\n        msg.tool_calls = uses.map((u) => ({\n          id: u.id, type: 'function',\n          function: { name: u.name, arguments: JSON.stringify(u.input || {}) },\n        }));\n      }\n      messages.push(msg);\n      continue;\n    }\n    if (!Array.isArray(m.content)) {\n      messages.push({ role: m.role || 'user', content: textOf(m.content) });\n      continue;\n    }\n    const texts = [];\n    for (const b of m.content) {\n      if (b && b.type === 'tool_result') {\n        messages.push({\n          role: 'tool',\n          tool_call_id: b.tool_use_id,\n          content: typeof b.content === 'string' ? b.content : textOf(b.content),\n        });\n      } else if (typeof b === 'string') {\n        texts.push(b);\n      } else if (b && b.type === 'text') {\n        texts.push(b.text || '');\n      }\n    }\n    const joined = texts.join('').trim();\n    if (joined) messages.push({ role: m.role || 'user', content: joined });\n  }\n\n  const tools = (body.tools || []).map((t) => ({\n    type: 'function',\n    function: {\n      name: t.name,\n      description: String(t.description || '').slice(0, 4000),\n      parameters: t.input_schema || { type: 'object', properties: {} },\n    },\n  }));\n\n  const req = {\n    model: CFG.model,\n    messages,\n    temperature: CFG.temperature,\n    max_tokens: Math.max(256, Math.min(Number(body.max_tokens) || CFG.maxTokens, CFG.maxTokens)),\n  };\n  if (tools.length) {\n    req.tools = tools;                       // ReAct 조사 턴: 도구 호출 허용\n    req.tool_choice = 'auto';\n    // 조사 턴의 출력은 \"생각 + 도구 호출\"이면 충분하다. 상한을 둬 장황한 생성으로 시간이 새지 않게 한다.\n    req.max_tokens = Math.min(req.max_tokens, CFG.toolTurnMaxTokens);\n  } else if (CFG.kind === 'react') {\n    // 최종 계획 턴: 계획 JSON 스키마로 출력 강제\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n  } else if (CFG.kind === 'summary') {\n    req.response_format = { type: 'json_schema', json_schema: { name: 'tool_call_summaries', schema: SUMMARY_SCHEMA } };\n  } else {\n    req.response_format = { type: 'json_object' };   // 계획 검증: JSON 객체\n  }\n  return req;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  const raw = item.json[CFG.bodyField];\n  const body = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});\n  out.push({ json: { ...item.json, llmRequest: JSON.stringify(toLocalRequest(body)) } });\n}\nreturn out;\n"
+      },
+      "id": "eb2d952d-b678-44f3-97a8-0279f700bdee",
+      "name": "ToLocalLLM(ToolCallSummary)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1932,
+        -4
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// FromLocalLLM: 로컬 sLLM 의 Chat Completions 응답을 워크플로우가 해석하는 메시지 구조\n// (content[] / stop_reason / usage)로 되돌린다.  [공인시험 변환기가 삽입한 노드]\nconst CFG = {\"kind\": \"summary\", \"model\": \"llama-3.1-8b-instruct\", \"url\": \"http://10.0.1.116:8000/v1/chat/completions\", \"timeoutMs\": 600000, \"maxTokens\": 4096, \"requestNode\": \"ToLocalLLM(ToolCallSummary)\"};\nconst PLAN_SCHEMA = {\"type\": \"object\", \"properties\": {\"version\": {\"type\": \"string\"}, \"solution_type\": {\"type\": \"string\", \"enum\": [\"k8s\", \"ssh\"]}, \"alert_summary\": {\"type\": \"string\"}, \"solution_summary\": {\"type\": \"string\"}, \"alert\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"null\"}, \"name\": {\"type\": \"string\"}, \"severity\": {\"type\": \"string\"}, \"instance\": {\"type\": \"string\"}, \"summary\": {\"type\": \"string\"}, \"labels\": {\"type\": \"object\"}, \"annotations\": {\"type\": \"object\"}}, \"required\": [\"id\", \"name\", \"severity\", \"instance\", \"summary\", \"labels\", \"annotations\"]}, \"prechecks\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}}, \"actions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}, \"rollback\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"string\"}, \"command\": {\"type\": \"string\"}, \"description\": {\"type\": \"string\"}}, \"required\": [\"id\", \"command\", \"description\"]}, \"minItems\": 1}}, \"required\": [\"version\", \"solution_type\", \"alert_summary\", \"solution_summary\", \"alert\", \"prechecks\", \"actions\", \"rollback\"]};\n\nconst newId = () => 'call_' + Math.random().toString(36).slice(2, 12);\n\nconst toMessage = (r) => {\n  const choice = (r && Array.isArray(r.choices) && r.choices[0]) || {};\n  const msg = choice.message || {};\n  const text = typeof msg.content === 'string' ? msg.content : '';\n  const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];\n  const content = [];\n  if (text.trim()) content.push({ type: 'text', text });\n  for (const c of calls) {\n    const fn = (c && c.function) || {};\n    let args = fn.arguments;\n    if (typeof args === 'string') {\n      try { args = JSON.parse(args); } catch (e) { args = { _raw: args }; }\n    }\n    if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};\n    content.push({ type: 'tool_use', id: (c && c.id) || newId(), name: fn.name, input: args });\n  }\n  if (!content.length) content.push({ type: 'text', text: '' });\n  const usage = (r && r.usage) || {};\n  return {\n    type: 'message',\n    role: 'assistant',\n    model: (r && r.model) || CFG.model,\n    content,\n    stop_reason: calls.length ? 'tool_use' : (choice.finish_reason === 'length' ? 'max_tokens' : 'end_turn'),\n    usage: { input_tokens: Number(usage.prompt_tokens || 0), output_tokens: Number(usage.completion_tokens || 0) },\n    local_llm: { plan_retry: false },\n  };\n};\n\nconst textOfMessage = (m) => m.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();\n\n// ReAct 가 도구 호출 없이 끝났을 때, 텍스트에 실행 가능한 계획(actions 1개 이상)이 있는지 확인\nconst hasPlan = (text) => {\n  const t = String(text || '').replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/i, '').trim();\n  const ok = (o) => !!(o && typeof o === 'object' && Array.isArray(o.actions) && o.actions.length > 0);\n  try { if (ok(JSON.parse(t))) return true; } catch (e) { /* 아래에서 부분 추출 시도 */ }\n  const s = t.indexOf('{');\n  const e = t.lastIndexOf('}');\n  if (s >= 0 && e > s) {\n    try { if (ok(JSON.parse(t.slice(s, e + 1)))) return true; } catch (e2) { /* 계획 아님 */ }\n  }\n  return false;\n};\n\n// 요약 응답 {\"items\":[...]} 에서 배열만 꺼낸다(워크플로우는 배열을 기대한다).\nconst unwrapArray = (text) => {\n  try {\n    const o = JSON.parse(text);\n    if (Array.isArray(o)) return text;\n    if (o && typeof o === 'object') {\n      const arr = Object.values(o).find((v) => Array.isArray(v));\n      if (arr) return JSON.stringify(arr);\n    }\n  } catch (e) { /* 원문 유지 */ }\n  return text;\n};\n\nconst out = [];\nfor (const item of $input.all()) {\n  let message = toMessage(item.json);\n\n  if (CFG.kind === 'react' && message.stop_reason !== 'tool_use' && !hasPlan(textOfMessage(message))) {\n    // 경량 모델이 계획 JSON 없이 대화를 끝낸 경우: 같은 맥락에 계획 JSON 스키마를 걸어 1회 재요청한다.\n    const req = JSON.parse($(CFG.requestNode).first().json.llmRequest);\n    delete req.tools;\n    delete req.tool_choice;\n    req.max_tokens = CFG.maxTokens;\n    req.response_format = { type: 'json_schema', json_schema: { name: 'remediation_plan', schema: PLAN_SCHEMA } };\n    req.messages = req.messages.concat([\n      { role: 'assistant', content: textOfMessage(message) },\n      { role: 'user', content: 'Stop investigating. Output ONLY the final remediation plan as a single JSON object that follows the schema and rules in the system prompt.' },\n    ]);\n    const retry = await this.helpers.httpRequest({\n      method: 'POST', url: CFG.url, body: req, json: true, timeout: CFG.timeoutMs,\n    });\n    message = toMessage(retry);\n    message.local_llm.plan_retry = true;\n  }\n\n  if (CFG.kind === 'summary') {\n    const t = textOfMessage(message);\n    if (t) message.content = [{ type: 'text', text: unwrapArray(t) }];\n  }\n\n  out.push({ json: message });\n}\nreturn out;\n"
+      },
+      "id": "700f04d7-f6d1-48cd-8a9d-c6e71d6f4fd5",
+      "name": "FromLocalLLM(ToolCallSummary)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2172,
+        -4
+      ]
+    }
+  ],
+  "connections": {
+    "AlertWebhook": {
+      "main": [
+        [
+          {
+            "node": "SwitchByStatus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ApprovalWebhook": {
+      "main": [
+        [
+          {
+            "node": "SwitchByDecision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchByDecision": {
+      "main": [
+        [
+          {
+            "node": "ReActRecreateInit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "NullPrevent&FlattenParser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CreateVerifyPrompt": {
+      "main": [
+        [
+          {
+            "node": "ToLocalLLM(Verify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NullPrevent&FlattenParser": {
+      "main": [
+        [
+          {
+            "node": "Solution Action Module (SAM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VerificationWebhook": {
+      "main": [
+        [
+          {
+            "node": "CreateVerifyPrompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SwitchByStatus": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Resolved)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ReActInit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReActInit": {
+      "main": [
+        [
+          {
+            "node": "ReActStep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReActRecreateInit": {
+      "main": [
+        [
+          {
+            "node": "ReActStep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReActStep": {
+      "main": [
+        [
+          {
+            "node": "ToLocalLLM(ReAct)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReActObserve": {
+      "main": [
+        [
+          {
+            "node": "ReActDone?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ReActDone?": {
+      "main": [
+        [
+          {
+            "node": "SummaryPrompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ReActStep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PlanResultParser": {
+      "main": [
+        [
+          {
+            "node": "Web Monitoring Service(Firing)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SummaryPrompt": {
+      "main": [
+        [
+          {
+            "node": "ToLocalLLM(ToolCallSummary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ToLocalLLM(ReAct)": {
+      "main": [
+        [
+          {
+            "node": "sLLM(ReAct)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "sLLM(ReAct)": {
+      "main": [
+        [
+          {
+            "node": "FromLocalLLM(ReAct)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FromLocalLLM(ReAct)": {
+      "main": [
+        [
+          {
+            "node": "ReActObserve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ToLocalLLM(Verify)": {
+      "main": [
+        [
+          {
+            "node": "sLLM(Verify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "sLLM(Verify)": {
+      "main": [
+        [
+          {
+            "node": "FromLocalLLM(Verify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FromLocalLLM(Verify)": {
+      "main": [
+        [
+          {
+            "node": "VerifyResultParser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ToLocalLLM(ToolCallSummary)": {
+      "main": [
+        [
+          {
+            "node": "sLLM(ToolCallSummary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "sLLM(ToolCallSummary)": {
+      "main": [
+        [
+          {
+            "node": "FromLocalLLM(ToolCallSummary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FromLocalLLM(ToolCallSummary)": {
+      "main": [
+        [
+          {
+            "node": "PlanResultParser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}
