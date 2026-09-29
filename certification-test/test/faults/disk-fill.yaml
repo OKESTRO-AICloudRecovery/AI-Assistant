@@ -1,0 +1,102 @@
+# 디스크 포화 장애 — DiskAlmostFull 발화용 Job (11-inject-fault.sh disk 가 __값__ 을 채워 적용)
+#
+#   검증 전용 파일시스템(__MOUNT__, SETUP.md 서버4 절차로 대상 노드에 만든 loop ext4)에만
+#   더미 파일(cert_fill_NNN.dat)을 목표 사용률까지 쓴다. 노드 루트 파일시스템에는 영향이 없다.
+#   안전장치: 마커(.certdisk)가 없거나 파일시스템이 16GiB 보다 크면 채우지 않고 실패한다.
+#   더미 파일 소유자 = SSH 조치 계정 → SAM 이 sudo 없이 rm -f 로 삭제(조치)할 수 있다.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fault-disk-fill
+  namespace: __NS__
+  labels:
+    app: fault-injection
+    fault: disk
+    purpose: fault-injection
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: fault-injection
+        fault: disk
+        purpose: fault-injection
+    spec:
+      restartPolicy: Never
+      nodeName: __TARGET_NODE__
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: fill
+          image: busybox:1.36
+          securityContext:
+            # 더미 파일을 만든 뒤 SAM 의 SSH 계정으로 소유권을 넘기기 위해 root 로 실행한다.
+            runAsUser: 0
+          env:
+            - name: MOUNT
+              value: "__MOUNT__"
+            - name: TARGET_PCT
+              value: "__FILL_PCT__"
+            - name: CHUNK_MIB
+              value: "64"
+            - name: OWNER
+              value: "__OWNER__"
+            - name: MAX_FS_GIB
+              value: "16"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              echo "[fault-disk] 대상 마운트: $MOUNT"
+
+              # ── 안전장치 1: 검증 전용 파일시스템인지 확인 ──────────────────
+              # 준비 절차(SETUP.md 서버4)는 loop 파일시스템을 마운트한 "뒤" 마커 파일을 만든다.
+              # 따라서 마커가 보인다는 것은 그 파일시스템이 실제로 마운트돼 있다는 뜻이다.
+              # (컨테이너 안에서는 상위 디렉터리 비교로 판별할 수 없어 마커를 쓴다)
+              if [ ! -f "$MOUNT/.certdisk" ]; then
+                echo "[fault-disk] 중단: $MOUNT/.certdisk 마커가 없습니다."
+                echo "               검증용 파일시스템이 마운트되지 않았을 수 있습니다."
+                echo "               SETUP.md 의 서버4 준비 절차를 먼저 수행하세요."
+                exit 1
+              fi
+
+              # ── 안전장치 2: 파일시스템이 지나치게 크면 중단 ────────────────
+              TOTAL_KB=$(df -P "$MOUNT" | awk 'NR==2{print $2}')
+              MAX_KB=$((MAX_FS_GIB * 1024 * 1024))
+              if [ "$TOTAL_KB" -gt "$MAX_KB" ]; then
+                echo "[fault-disk] 중단: $MOUNT 총 용량 ${TOTAL_KB}KB 가 상한 ${MAX_KB}KB 를 초과합니다."
+                exit 1
+              fi
+
+              i=0
+              while :; do
+                PCT=$(df -P "$MOUNT" | awk 'NR==2{gsub(/%/,"",$5); print $5}')
+                echo "[fault-disk] 현재 사용률 ${PCT}% (목표 ${TARGET_PCT}%)"
+                [ "$PCT" -ge "$TARGET_PCT" ] && break
+                i=$((i+1))
+                F="$MOUNT/cert_fill_$(printf '%03d' $i).dat"
+                # 공간이 다 차면 dd 가 실패한다 — 목표 도달 전이라도 루프를 끝낸다.
+                if ! dd if=/dev/zero of="$F" bs=1M count="$CHUNK_MIB" 2>/dev/null; then
+                  echo "[fault-disk] 더 이상 쓸 공간이 없습니다."
+                  break
+                fi
+                chown "$OWNER" "$F"
+                chmod 0644 "$F"
+                [ "$i" -gt 4096 ] && break
+              done
+
+              sync
+              echo "[fault-disk] 완료 — 생성 파일 수: $i"
+              df -h "$MOUNT"
+              ls -l "$MOUNT" | head -5
+          volumeMounts:
+            - name: certdisk
+              mountPath: __MOUNT__
+              # 노드에서 나중에 마운트된 파일시스템까지 컨테이너에 보이게 전파한다.
+              mountPropagation: HostToContainer
+      volumes:
+        - name: certdisk
+          hostPath:
+            path: __MOUNT__
+            type: Directory

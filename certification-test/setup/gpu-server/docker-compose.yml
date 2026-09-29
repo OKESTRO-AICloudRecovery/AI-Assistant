@@ -1,0 +1,57 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 시험용 서버6(GPU) — Local sLLM : vLLM + Llama 3.1 8B Instruct
+#
+#   n8n 공인시험 워크플로우가 http://<서버6>:8000/v1/chat/completions 를 직접 호출한다.
+#   (외부 상용 LLM · API 키 없음. 모델 가중치는 이 서버 로컬 디스크에서 로드)
+#
+#   기동 : docker compose up -d        (같은 디렉터리의 .env 로 이미지·모델 선택)
+#   절차 : certification-test/SETUP.md  「서버6」
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: cert-sllm
+
+services:
+  vllm:
+    # NVIDIA 드라이버 580 이상: v0.30.0 (CUDA 13) / 525~579: v0.30.0-cu129 (CUDA 12.9)
+    image: vllm/vllm-openai:${VLLM_IMAGE_TAG:-v0.30.0}
+    container_name: cert-vllm
+    restart: unless-stopped
+    ipc: host
+    environment:
+      # 사용 통계 전송 비활성 — 외부로 나가는 통신 없음
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+      # 모델을 받은 뒤에는 1 로 두어 Hugging Face 접속 없이 로컬 캐시만 사용(폐쇄망)
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    ports:
+      - "8000:8000"
+    command:
+      - --model=${VLLM_MODEL:-unsloth/Llama-3.1-8B-Instruct}
+      # 워크플로우가 부르는 모델 이름(가중치 저장소가 바뀌어도 고정)
+      - --served-model-name=llama-3.1-8b-instruct
+      # 워크플로우 ReAct 프롬프트(시스템 지시문 + MCP 도구 명세 + 관측 누적)를 담는 길이
+      - --max-model-len=32768
+      - --gpu-memory-utilization=0.90
+      # Llama 3.1 도구 호출(tool calling) — ReAct 진단의 전제
+      - --enable-auto-tool-choice
+      - --tool-call-parser=llama3_json
+      - --chat-template=/vllm-workspace/examples/tool_chat_template_llama3.1_json.jinja
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 900s
+
+volumes:
+  hf_cache:

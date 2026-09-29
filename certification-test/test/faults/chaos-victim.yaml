@@ -1,0 +1,26 @@
+# 장애 주입 대상(희생양) 워크로드.
+# - memory limit 128Mi 가 ① OOM 실험의 기준선.
+# - liveness/readiness probe 를 일부러 두지 않는다: ③ 네트워크 지연이
+#   probe 를 매개로 간접 발화되지 않고 "사각지대"로 남게 하기 위함.
+# - 기존 infra/fault-test 관례(namespace: default, purpose: fault-injection,
+#   nodeSelector role: service)를 따른다.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-victim
+  namespace: default
+  labels: { app: chaos-victim, purpose: fault-injection }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: chaos-victim } }
+  template:
+    metadata:
+      labels: { app: chaos-victim, purpose: fault-injection }
+    spec:
+      nodeSelector: { role: service }
+      containers:
+        - name: app
+          image: nginx:1.27
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 200m, memory: 128Mi }   # ← ① OOM 기준선

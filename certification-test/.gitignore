@@ -1,0 +1,8 @@
+# 실제 환경 값 / 비밀
+cert.env
+
+# 시험 결과 · 생성물 · 모니터링 설정 보관본
+results/*
+!results/.gitkeep
+
+__pycache__/

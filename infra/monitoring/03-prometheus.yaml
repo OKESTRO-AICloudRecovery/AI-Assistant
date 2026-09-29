@@ -246,8 +246,8 @@ data:
               1 - (
                 node_filesystem_avail_bytes{job="node-exporter", fstype!~"tmpfs|overlay|squashfs"}
                 / node_filesystem_size_bytes{job="node-exporter", fstype!~"tmpfs|overlay|squashfs"}
-              ) > 0.15
-            for: 10s
+              ) > 0.85
+            for: 2m
             labels:
               instance: "{{ $labels.instance }}"
               targetHost: "{{ $labels.targetHost }}"
@@ -256,9 +256,12 @@ data:
             annotations:
               summary: "Disk almost full on {{ $labels.instance }} ({{ $labels.mountpoint }})"
               description: |
-                파일시스템 사용률이 임계치를 초과했습니다.
-                자동 조치: 임시 파일 / 오래된 로그 / 미사용 컨테이너 이미지 정리.
-                ※ 현재 테스트 단계 임계치 15%, 운영 시 85%로 복귀.
+                파일시스템 사용률이 85% 를 초과했습니다 (mountpoint {{ $labels.mountpoint }}).
+                조치 유형: 조치 대상 노드에 SSH 로 접속해 실행하는 ssh 유형 조치다(kubectl 불필요).
+                조치 방법: 해당 mountpoint 아래에서 용량을 차지하는 파일을 확인(df / du / ls)한 뒤,
+                불필요한 파일을 삭제해 사용률을 임계치 아래로 낮춘다.
+                ※ 검증용 파일시스템(/mnt/certdisk)의 cert_fill_*.dat 는 장애 주입용 더미 파일이며
+                  SSH 계정 소유이므로 sudo 없이 rm -f 로 삭제할 수 있다.
                 조치 대상 노드: {{ $labels.instance }}
                 조치 대상 IP: {{ $labels.targetHost }}
 

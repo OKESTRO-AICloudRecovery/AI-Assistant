@@ -1,0 +1,73 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 공인시험용 Alertmanager 설정 (시험 전 적용, 시험 후 원복)
+#   원본: infra/monitoring/04-alertmanager.yaml 의 ConfigMap 에 "시험 라우트"만 추가했다.
+#     · DiskAlmostFull (mountpoint=/mnt/certdisk)              ┐→ 공인시험 워크플로우 /webhook/cert-alert
+#     · PodOOMKilled / PodCrashLooping (workload=chaos-victim) ┘
+#     · 그 밖의 알람                                            → 기존 운영 워크플로우 /webhook/alert
+#   적용: kubectl apply -f setup/alertmanager-cert.yaml && kubectl -n monitoring rollout restart deploy/alertmanager
+#   원복: kubectl apply -f infra/monitoring/04-alertmanager.yaml && kubectl -n monitoring rollout restart deploy/alertmanager
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: monitoring
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+
+    route:
+      receiver: default
+      group_by: [alertname, namespace, workload_type, workload, instance]
+      group_wait: 30s
+      group_interval: 2m
+      repeat_interval: 4h
+      routes:
+        # ── 공인시험: 시험 시나리오 알람만 Local sLLM 워크플로우(/webhook/cert-alert)로 ──
+        - receiver: n8n-cert-sllm
+          matchers:
+            - alertname="DiskAlmostFull"
+            - mountpoint="/mnt/certdisk"
+          group_wait: 10s
+          group_interval: 2m
+          repeat_interval: 4h
+          continue: false
+        - receiver: n8n-cert-sllm
+          matchers:
+            - alertname=~"PodOOMKilled|PodCrashLooping"
+            - workload="chaos-victim"
+          group_wait: 10s
+          group_interval: 2m
+          repeat_interval: 4h
+          continue: false
+        # ── 그 밖의 알람: 기존 운영 워크플로우 ──
+        - receiver: n8n-webhook
+          matchers:
+            - severity=~"critical|warning"
+          group_wait: 10s
+          group_interval: 2m
+          repeat_interval: 4h
+          continue: false
+
+    receivers:
+      - name: default
+
+      - name: n8n-cert-sllm
+        webhook_configs:
+          - url: http://10.0.1.102:30582/webhook/cert-alert
+            send_resolved: true
+            max_alerts: 0
+
+      - name: n8n-webhook
+        webhook_configs:
+          - url: http://10.0.1.102:30582/webhook/alert
+            send_resolved: true
+            max_alerts: 0
+
+    inhibit_rules:
+      - source_matchers:
+          - alertname="NodeDown"
+        target_matchers:
+          - severity="critical"
+        equal: [instance]
