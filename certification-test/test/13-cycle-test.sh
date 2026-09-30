@@ -20,7 +20,7 @@
 . "$(dirname "$0")/../lib/common.sh"
 load_env
 require_cmd curl python3 ssh
-require_vars TARGET_NODE TARGET_NODE_IP SSH_USER WMS_URL WMS_ADMIN_ID WMS_ADMIN_PW CERTDISK_MOUNT
+require_vars TARGET_NODE TARGET_NODE_IP SSH_USER WMS_URL CERTDISK_MOUNT
 
 ITERATIONS=3
 FAULTS="disk,oom,crashloop"
@@ -42,6 +42,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$AUTO_APPROVE" = 1 ] || T_FORWARD=${T_FORWARD_MANUAL:-1800}
+# WMS 계정은 자동 승인(승인 API 호출)에만 쓴다. 수동 승인(--no-auto-approve)이면 불필요.
+if [ "$AUTO_APPROVE" = 1 ]; then require_vars WMS_ADMIN_ID WMS_ADMIN_PW; fi
 IFS=',' read -r -a SCENARIOS <<< "$FAULTS"
 for sc in "${SCENARIOS[@]}"; do scenario_alert "$sc" >/dev/null || die "지원하지 않는 시나리오: $sc (disk|oom|crashloop)"; done
 

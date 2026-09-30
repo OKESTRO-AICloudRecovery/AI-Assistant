@@ -1,5 +1,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# 공인시험용 Alertmanager 설정 (시험 전 적용, 시험 후 원복)
+# 공인시험용 Alertmanager 설정 — ※ 현재 절차에서는 사용하지 않는다(참고용)
+#   현재 방식: 공인시험 워크플로우가 운영과 같은 Webhook 경로를 쓰고, 시험 동안 n8n 에서 운영 ↔ 공인시험을
+#   전환한다(SETUP.md 「n8n 전환」). Alertmanager 는 원본 그대로 둔다.
+#   이 파일은 운영 워크플로우와 공인시험 워크플로우(경로 cert-…)를 동시에 활성화하는 방식일 때만 쓴다.
 #   원본: infra/monitoring/04-alertmanager.yaml 의 ConfigMap 에 "시험 라우트"만 추가했다.
 #     · DiskAlmostFull (mountpoint=/mnt/certdisk)              ┐→ 공인시험 워크플로우 /webhook/cert-alert
 #     · PodOOMKilled / PodCrashLooping (workload=chaos-victim) ┘
