@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
-# 11-inject-fault.sh — 시험 시나리오별 장애를 주입한다 (서버2 에서 실행).
+# 11-inject-fault.sh — 쿠버네티스 시나리오 장애를 주입한다 (서버2 에서 실행, kubectl 만 사용).
 #
-#   사용: ./11-inject-fault.sh disk        # ① 디스크 포화   → DiskAlmostFull   (서버4 /mnt/certdisk)
-#         ./11-inject-fault.sh oom         # ② 메모리 초과   → PodOOMKilled     (chaos-victim, Chaos Mesh StressChaos)
+#   사용: ./11-inject-fault.sh oom         # ② 메모리 초과   → PodOOMKilled     (chaos-victim, Chaos Mesh StressChaos)
 #         ./11-inject-fault.sh crashloop   # ③ 반복 종료     → PodCrashLooping  (chaos-victim, Chaos Mesh Schedule)
 #         ./11-inject-fault.sh --clear     # 주입된 장애 회수 + chaos-victim 원상 복구
 #
+#   ① 디스크 포화는 서버4 에서 직접 실행한다: test/server4/disk-fill.sh · disk-clean.sh (노드 간 SSH 없음)
 #   한 번에 하나만 켠다(주입 전에 이전 장애를 자동 회수한다).
 . "$(dirname "$0")/../lib/common.sh"
 load_env
-require_cmd ssh python3
-require_vars TARGET_NODE TARGET_NODE_IP SSH_USER CERTDISK_MOUNT CERTDISK_FILL_PCT
+require_cmd python3
+require_vars FAULT_NS VICTIM
 
 usage() {
   cat <<'USAGE'
 사용법: 11-inject-fault.sh <시나리오>
 
-  disk       서버4 검증용 파일시스템(/mnt/certdisk)을 92%까지 채움     → DiskAlmostFull
   oom        chaos-victim 컨테이너에 메모리 한도 초과 부하(StressChaos) → PodOOMKilled
   crashloop  chaos-victim 컨테이너를 40초마다 강제 종료(Schedule)       → PodCrashLooping
-  --clear    주입된 장애 회수(더미 파일 삭제, Chaos 객체 삭제, chaos-victim 원상 복구)
+  --clear    주입된 장애 회수(Chaos 객체 삭제, chaos-victim 원상 복구)
+
+  ① 디스크 포화는 서버4 에서: ~/cert-disk/disk-fill.sh (정리: ~/cert-disk/disk-clean.sh)
 USAGE
 }
 
@@ -41,9 +42,6 @@ print(bad)" 2>/dev/null || echo 0)
 }
 
 clear_fault() {
-  # ① 디스크: 채우기 Job + 더미 파일
-  kc -n "$FAULT_NS" delete job fault-disk-fill --ignore-not-found --wait=false >/dev/null 2>&1 || true
-  node_ssh "$TARGET_NODE_IP" "rm -f ${CERTDISK_MOUNT}/cert_fill_*.dat; sync" >/dev/null 2>&1 || true
   # ② ③ 쿠버네티스: Chaos 객체 (Schedule 을 지우면 자식 PodChaos 도 함께 정리된다)
   kc -n "$FAULT_NS" delete stresschaos f1-oom --ignore-not-found >/dev/null 2>&1 || true
   kc -n "$FAULT_NS" delete schedule f2-crashloop --ignore-not-found >/dev/null 2>&1 || true
@@ -58,6 +56,7 @@ FAULT="${1:-}"
 if [ "$FAULT" = "--clear" ] || [ "$FAULT" = "clear" ]; then
   step "장애 회수 · chaos-victim 원상 복구"; clear_fault; ok "회수 완료"; exit 0
 fi
+[ "$FAULT" = disk ] && die "디스크 포화는 서버4 에서 ~/cert-disk/disk-fill.sh 로 주입합니다"
 ALERT=$(scenario_alert "$FAULT") || { usage; die "알 수 없는 시나리오: $FAULT"; }
 
 step "이전 장애 회수"
@@ -66,36 +65,23 @@ ok "정리 완료"
 
 step "장애 주입: $FAULT (기대 알람 $ALERT)"
 case "$FAULT" in
-disk)
-  node_ssh "$TARGET_NODE_IP" "test -f '${CERTDISK_MOUNT}/.certdisk'" \
-    || die "검증용 파일시스템이 없습니다 — SETUP.md 의 서버4 준비 절차를 먼저 수행하세요"
-  # 더미 파일 소유자 = SSH 조치 계정 → 조치 시 sudo 없이 삭제 가능
-  OWNER="$(node_ssh "$TARGET_NODE_IP" 'id -u'):$(node_ssh "$TARGET_NODE_IP" 'id -g')"
-  sed -e "s#__NS__#${FAULT_NS}#g" -e "s#__TARGET_NODE__#${TARGET_NODE}#g" -e "s#__MOUNT__#${CERTDISK_MOUNT}#g" \
-      -e "s#__FILL_PCT__#${CERTDISK_FILL_PCT}#g" -e "s#__OWNER__#${OWNER}#g" "$FAULT_DIR/disk-fill.yaml" \
-    | kc apply -f - >/dev/null
-  echo "    주입 시각(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  kc -n "$FAULT_NS" wait --for=condition=complete job/fault-disk-fill --timeout=300s >/dev/null \
-    || { kc -n "$FAULT_NS" logs job/fault-disk-fill | sed 's/^/    /'; die "디스크 채우기 Job 실패"; }
-  kc -n "$FAULT_NS" logs job/fault-disk-fill | tail -3 | sed 's/^/    /'
-  ;;
 oom)
   kc apply -f "$FAULT_DIR/k8s-oom.yaml" >/dev/null
   echo "    주입 시각(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   wait_for "chaos-victim 컨테이너 OOMKilled 발생" 180 bash -c \
     "$KUBECTL -n $FAULT_NS get pods -l app=$VICTIM -o jsonpath='{..lastState.terminated.reason}' | grep -q OOMKilled" \
-    || warn "아직 OOMKilled 가 보이지 않습니다 — 관측 화면에서 계속 확인하세요"
+    || warn "아직 OOMKilled 가 보이지 않습니다 — 잠시 후 관제 콘솔(WMS)에서 알람을 확인하세요"
   ;;
 crashloop)
   kc apply -f "$FAULT_DIR/k8s-crashloop.yaml" >/dev/null
   echo "    주입 시각(UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   wait_for "chaos-victim 컨테이너 강제 종료·재시작 시작" 180 bash -c \
     "$KUBECTL -n $FAULT_NS get pods -l app=$VICTIM -o jsonpath='{..restartCount}' | tr ' ' '\n' | grep -qv '^0$'" \
-    || warn "아직 재시작이 보이지 않습니다 — 관측 화면에서 계속 확인하세요"
+    || warn "아직 재시작이 보이지 않습니다 — 잠시 후 관제 콘솔(WMS)에서 알람을 확인하세요"
   ;;
 esac
 kc -n "$FAULT_NS" get pods -l "app=$VICTIM" -o wide 2>/dev/null | sed 's/^/    /' || true
 
 echo
-ok "장애 주입 완료 — 12-watch-pipeline.sh 로 파이프라인을 관측하세요"
-echo "    예상 발화까지: disk ~3분 / oom ~2분 / crashloop ~3분"
+ok "장애 주입 완료 — 관제 콘솔(WMS) 알람 목록에서 확인하세요 (${WMS_URL:-http://10.0.2.41:3000}/alerts)"
+echo "    예상 발화까지: oom ~2분 / crashloop ~3분"

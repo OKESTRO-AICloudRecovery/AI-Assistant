@@ -7,7 +7,9 @@ make-cert-workflow.py — 운영용 n8n 워크플로우로부터 "공인시험 L
 공인시험은 같은 파이프라인(알람 수신 → ReAct 진단 → 계획 → 승인 → 조치)을 그대로 쓰되,
 LLM 만 로컬에 배포한 sLLM(GPU 서버의 vLLM + Llama 3.1)으로 바꿔야 한다.
 노드 구조·프롬프트·파서는 유지하고 LLM 호출 경로만 치환한 **새 워크플로우**를 만든다.
-(운영 워크플로우는 그대로 두고, 새 워크플로우는 별도 Webhook 경로로 함께 활성화한다.)
+기본은 운영 워크플로우와 **같은 Webhook 경로**를 쓴다. 시험 기간에는 n8n 에서 운영 워크플로우를 Unpublish 하고
+이 워크플로우만 Publish 하면 Alertmanager · WMS(수락·거절 / 검증) 설정을 바꾸지 않고도 모든 요청이 로컬 sLLM 으로 간다.
+(시험 후에는 반대로 전환. n8n 은 같은 경로의 워크플로우 두 개를 동시에 활성화하지 않는다.)
 
 바뀌는 것
   1) LLM 호출 3곳(ReAct / 계획 검증 / 도구 호출 요약)
@@ -19,8 +21,9 @@ LLM 만 로컬에 배포한 sLLM(GPU 서버의 vLLM + Llama 3.1)으로 바꿔야
                                (도구 스키마 변환, 최종 계획 턴은 계획 JSON 스키마로 출력 강제)
            FromLocalLLM(...) : Chat Completions 응답 → 워크플로우가 해석하는 메시지 구조
                                (ReAct 가 계획 JSON 없이 끝나면 스키마 강제 재요청 1회)
-  2) Webhook 경로에 접두사(--webhook-prefix, 기본 cert-) → 운영 워크플로우와 경로가 겹치지 않는다
-       alert → cert-alert / wms-approval → cert-wms-approval / verify-plan → cert-verify-plan
+  2) Webhook : 경로는 운영과 동일(alert / wms-approval / verify-plan), webhookId 만 새로 발급
+       --webhook-prefix cert- 를 주면 cert-alert … 로 분리해 운영 워크플로우와 함께 활성화할 수도 있다
+       (그 경우 Alertmanager 라우트 · WMS Webhook 주소를 따로 바꿔야 한다)
   3) MCP / WMS / SAM 주소 : --keep-addresses 면 운영 값 그대로, 아니면 --host 로 치환
   4) ReAct 예산 / 출력 상한, 워크플로우 이름, 노드·변수·주석의 상용 LLM 명칭 제거
 
@@ -330,7 +333,7 @@ def patch_code(code, a):
     code = re.sub(r"(k8s:\s*')https?://[^']+(')", r"\g<1>http://%s:8083\g<2>" % a.host, code)
     code = re.sub(r"(node_diag:\s*')https?://[^']+(')", r"\g<1>http://%s:8084\g<2>" % a.host, code)
     code = re.sub(r'(const callbackUrl\s*=\s*")https?://[^"]+(")',
-                  r'\g<1>http://%s:%d/webhook/wms-approval\g<2>' % (a.host, a.n8n_port), code)
+                  r'\g<1>http://%s:%d/webhook/%swms-approval\g<2>' % (a.host, a.n8n_port, a.webhook_prefix), code)
     code = re.sub(r"https?://[0-9.]+:3000", "http://%s:3000" % a.host, code)
     code = re.sub(r"https?://[0-9.]+:9100", "http://%s:9100" % a.host, code)
     return code
@@ -370,8 +373,9 @@ def main():
     ap.add_argument("--tool-turn-max-tokens", type=int, default=1536,
                     help="도구 호출 턴의 출력 상한(장황한 턴으로 시간이 새지 않도록 제한)")
     ap.add_argument("--http-timeout-sec", type=int, default=600)
-    ap.add_argument("--webhook-prefix", default="cert-",
-                    help="Webhook 경로 접두사. 운영 워크플로우와 함께 활성화할 수 있게 경로를 분리한다")
+    ap.add_argument("--webhook-prefix", default="",
+                    help="Webhook 경로 접두사(기본 없음 = 운영과 같은 경로, 전환 방식). "
+                         "예: cert- → 운영 워크플로우와 함께 활성화(라우트·WMS 주소 별도 변경 필요)")
     ap.add_argument("--name", default="AI Assistant (ReAct + MCP) — 공인시험 Local sLLM")
     a = ap.parse_args()
     if not a.keep_addresses and not a.host:
@@ -392,11 +396,12 @@ def main():
         print("오류: 원본 워크플로우에서 LLM 노드를 찾지 못했습니다: %s" % missing, file=sys.stderr)
         return 1
 
-    # 1) Webhook 경로 분리 / 주소 / 상수 치환
+    # 1) Webhook ID 새로 발급(경로는 접두사가 있을 때만 분리) / 주소 / 상수 치환
     for node in nodes:
         params = node.get("parameters") or {}
-        if node["type"] == "n8n-nodes-base.webhook" and a.webhook_prefix:
-            params["path"] = a.webhook_prefix + params["path"]
+        if node["type"] == "n8n-nodes-base.webhook":
+            if a.webhook_prefix:
+                params["path"] = a.webhook_prefix + params["path"]
             node["webhookId"] = str(uuid.uuid4())
         elif node["type"] == "n8n-nodes-base.httpRequest" and not a.keep_addresses:
             url = params.get("url") or ""
