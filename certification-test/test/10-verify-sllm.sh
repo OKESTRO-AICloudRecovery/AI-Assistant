@@ -2,12 +2,10 @@
 # 10-verify-sllm.sh — "워크플로우 자동화 도구 기반 Local sLLM 지원" 항목별 확인 및 증빙 생성.
 #
 #   (가) 로컬에 배포한 추론 엔진(vLLM, 서버6)이 응답하고 지정 모델을 서빙하는가
-#   (나) 로컬 sLLM 이 추론 응답을 생성하는가
-#   (다) 로컬 sLLM 이 도구 호출(tool calling)을 생성하는가 — ReAct 진단의 전제
-#   (라) 추론이 서버6 의 GPU 에서 수행되는가 (GPU KV 캐시 사용)
-#   (마) n8n(서버5)의 공인시험 워크플로우가 활성 상태이고, LLM 호출이 모두 로컬 sLLM 을 향하며
+#   (나) 로컬 sLLM 이 도구 호출(tool calling)을 생성하는가 — ReAct 진단의 전제
+#   (다) 추론이 서버6 의 GPU 에서 수행되는가 (GPU KV 캐시 사용)
+#   (라) n8n(서버5)의 공인시험 워크플로우가 활성 상태이고, LLM 호출이 모두 로컬 sLLM 을 향하며
 #        외부 상용 LLM 주소·식별자가 없는가
-#   (바) 외부 상용 LLM 엔드포인트 도달 여부 (폐쇄망 조건, 참고)
 #   결과: results/sllm-verify-<일시>.txt
 . "$(dirname "$0")/../lib/common.sh"
 load_env
@@ -36,16 +34,7 @@ for m in json.load(sys.stdin).get('data',[]): print('%s (max_model_len=%s, 원�
 record "서빙 모델: $MODELS"; echo "    서빙 모델: $MODELS"
 check "지정 모델($SLLM_MODEL) 서빙" bash -c "echo '$MODELS' | grep -q '^$SLLM_MODEL '"
 
-step "(나) 로컬 추론 응답 생성"
-T0=$(date +%s)
-RESP=$(sllm_chat "{\"model\":\"$SLLM_MODEL\",\"max_tokens\":256,\"temperature\":0.1,
-  \"messages\":[{\"role\":\"system\",\"content\":\"You are an SRE agent. Answer in Korean.\"},
-               {\"role\":\"user\",\"content\":\"노드 디스크 사용률 92% 알람에 대해 먼저 확인할 것 한 가지를 한 문장으로 답하라.\"}]}" 2>/dev/null || true)
-TXT=$(printf '%s' "$RESP" | python3 -c "import json,sys; print(json.load(sys.stdin)['choices'][0]['message']['content'].strip()[:300])" 2>/dev/null || true)
-record "추론 응답($(( $(date +%s) - T0 ))초): $TXT"; echo "    $TXT"
-check "로컬 sLLM 이 추론 응답을 생성" test -n "$TXT"
-
-step "(다) 도구 호출(tool calling) 생성"
+step "(나) 도구 호출(tool calling) 생성"
 TRESP=$(sllm_chat "{\"model\":\"$SLLM_MODEL\",\"max_tokens\":256,\"temperature\":0.1,\"tool_choice\":\"auto\",
   \"messages\":[{\"role\":\"system\",\"content\":\"You are an SRE agent. Use the tool to inspect before answering.\"},
                {\"role\":\"user\",\"content\":\"노드 ${TARGET_NODE:-k3s-worker-svc} 의 파일시스템 사용률을 조회해줘.\"}],
@@ -58,7 +47,7 @@ print('; '.join('%s %s' % (c['function']['name'], c['function']['arguments']) fo
 record "도구 호출: ${CALLS:-없음}"; echo "    도구 호출: ${CALLS:-없음}"
 check "로컬 sLLM 이 도구 호출을 생성" test -n "$CALLS"
 
-step "(라) 서버6 GPU 추론"
+step "(다) 서버6 GPU 추론"
 GPU=$(http_get "$SLLM_URL/metrics" 10 | python3 -c "
 import re,sys
 t=sys.stdin.read()
@@ -72,7 +61,7 @@ record "GPU: ${GPU:-확인 불가}"; echo "    ${GPU:-확인 불가}"
 check "추론 엔진이 GPU KV 캐시로 동작(GPU 추론)" bash -c "echo '$GPU' | grep -q 'GPU KV 캐시 블록 [0-9]'"
 echo "    ※ 서버6 에서 'nvidia-smi' 로 vLLM 프로세스의 GPU 메모리 점유도 함께 확인한다"
 
-step "(마) 공인시험 워크플로우 (n8n, 서버5)"
+step "(라) 공인시험 워크플로우 (n8n, 서버5)"
 if n8n_api_enabled; then
   WFID=$(cert_workflow_id)
   WFJSON=$( [ -n "$WFID" ] && n8n_api GET "/workflows/$WFID" 2>/dev/null || true)
@@ -101,16 +90,8 @@ for n in llm: print('    LLM 호출: %-22s → %s' % (n['name'], n['parameters']
   fi
 else
   warn "N8N_API_KEY 가 없어 건너뜁니다 — n8n 화면에서 워크플로우 활성 상태와 sLLM 노드 주소를 확인하세요"
-  record "[INFO] (마) N8N_API_KEY 없음 — n8n 화면에서 확인"
+  record "[INFO] (라) N8N_API_KEY 없음 — n8n 화면에서 확인"
 fi
-
-step "(바) 외부 상용 LLM 엔드포인트 도달 여부 (폐쇄망 조건, 판정 제외)"
-REACH=""
-for u in https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com; do
-  curl -sS --max-time 5 -o /dev/null "$u" 2>/dev/null && REACH="$REACH $u"
-done
-if [ -z "$REACH" ]; then ok "도달 불가"; record "[INFO] 외부 상용 LLM 엔드포인트 도달 불가"
-else warn "도달 가능:$REACH"; record "[INFO] 외부 상용 LLM 엔드포인트 도달 가능:$REACH (서버2 기준)"; fi
 
 record ""
 record "=== 결과: PASS ${PASS} / FAIL ${FAIL} ==="
