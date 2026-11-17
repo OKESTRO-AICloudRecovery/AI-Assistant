@@ -5,9 +5,16 @@ import { z } from "zod";
  *
  * 새 타입 추가 시: 이 배열에 값을 추가하고 lib/router.ts 의 executor 레지스트리에
  * 해당 executor를 등록하면 된다. (현재: ssh, k8s)
+ *
+ * "node" 는 "ssh" 의 새 이름이다 (design/EXECUTION-PATH 3단계 — n8n 은 node 로 보낸다).
+ * 실행기를 바꾸는 단계까지 내부 이름은 ssh 로 두고, 들어오는 node 를 ssh 로 받는다.
+ * (n8n 변경 전에 만들어진 해결책은 승인 때 ssh 로 들어오므로 ssh 도 계속 받는다)
  */
 export const SOLUTION_TYPES = ["ssh", "k8s"] as const;
-export const SolutionTypeSchema = z.enum(SOLUTION_TYPES);
+export const SolutionTypeSchema = z.preprocess(
+  (value) => (value === "node" ? "ssh" : value),
+  z.enum(SOLUTION_TYPES),
+);
 export type SolutionType = (typeof SOLUTION_TYPES)[number];
 
 export const StepSchema = z.object({
@@ -51,7 +58,7 @@ export const RoutingRequestSchema = z
       value.solutionType !== "ssh" ||
       Boolean(value.instance || value.targetHost),
     {
-      message: "ssh 타입은 instance 또는 targetHost가 필요합니다.",
+      message: "node(ssh) 타입은 instance 또는 targetHost가 필요합니다.",
       path: ["instance"],
     },
   );

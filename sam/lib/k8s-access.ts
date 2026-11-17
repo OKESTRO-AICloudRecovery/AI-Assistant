@@ -152,6 +152,16 @@ export function normalizeKubectlCommand(command: string): string {
     .replace(/\bKUBECONFIG=\S+\s+(?=kubectl\b)/g, "");
 }
 
+/**
+ * SSH(마스터) 경로 호환: 명령 첫머리의 sudo 없는 "kubectl" 을 "sudo kubectl" 로 실행한다.
+ * 마스터의 k3s kubeconfig(/etc/rancher/k3s/k3s.yaml)는 root 만 읽을 수 있어서, 해결책 작성 규칙이
+ * sudo 를 빼도(3단계) K8S_EXEC_MODE=ssh 나 SSH 대체 실행이 지금처럼 동작하게 하기 위함이다.
+ * 이미 "sudo kubectl" 인 명령과, 명령 첫머리가 아닌 kubectl(예: echo kubectl)은 그대로 둔다.
+ */
+export function ensureSudoKubectl(command: string): string {
+  return command.replace(/(^|[;&|(\n]\s*)kubectl\b/g, "$1sudo kubectl");
+}
+
 // --dry-run=server 를 받는 변경 명령
 const MUTATING_VERBS = new Set([
   "apply",

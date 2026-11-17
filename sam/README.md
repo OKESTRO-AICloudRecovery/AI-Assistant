@@ -8,8 +8,8 @@ SAM은 n8n이 생성한 해결책(solution)을 **타입(`type`)에 맞게 실행
 
 | `type` | 실행 방식                                                         |
 | ------ | --------------------------------------------------------------- |
-| `ssh`  | 문제 노드(임의 호스트)에 **직접 SSH** 접속해 명령 실행          |
-| `k8s`  | 기본: k3s 마스터 노드에 SSH 접속해 `kubectl` 명령 실행 (`{{NODE}}` 치환 지원)<br>`K8S_EXEC_MODE=apiserver`: WMS 에 등록된 **조치용 토큰**으로 SAM 안에서 `kubectl` 실행 (토큰이 없는 클러스터는 SSH) |
+| `node` (예전 이름 `ssh`) | 문제 노드(임의 호스트)에 **직접 SSH** 접속해 명령 실행. `ssh` 로 와도 같은 타입으로 받는다 |
+| `k8s`  | 기본: k3s 마스터 노드에 SSH 접속해 `kubectl` 명령 실행 (`{{NODE}}` 치환 지원, sudo 없는 `kubectl` 은 `sudo kubectl` 로 실행)<br>`K8S_EXEC_MODE=apiserver`: WMS 에 등록된 **조치용 토큰**으로 SAM 안에서 `kubectl` 실행 (토큰이 없는 클러스터는 SSH) |
 
 ## 흐름
 
