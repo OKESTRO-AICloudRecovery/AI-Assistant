@@ -21,7 +21,7 @@ function toJsonString(v: unknown): string | null {
   }
 }
 
-// solution_type 은 현재 "k8s" / "ssh" 두 종류만 확정되어 있지만 추후 확장 가능 — enum 으로 묶지 않고
+// solution_type 은 현재 "k8s" / "node"(예전 이름 "ssh") 두 종류만 확정되어 있지만 추후 확장 가능 — enum 으로 묶지 않고
 // 문자열 그대로 저장한다. trim 후 빈 문자열이면 null.
 function toSolutionType(v: unknown): string | null {
   if (typeof v !== "string") return null;

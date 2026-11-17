@@ -1211,7 +1211,7 @@ a.back:hover {
   color: #1d4ed8;
   border-color: #bfdbfe;
 }
-.solution-type--ssh {
+.solution-type--node {
   background: #f1f5f9;
   color: #334155;
   border-color: #cbd5e1;
@@ -3386,7 +3386,7 @@ a.back:hover {
   color: #bfdbfe;
   border-color: rgba(59, 130, 246, 0.4);
 }
-[data-theme="dark"] .solution-type--ssh {
+[data-theme="dark"] .solution-type--node {
   background: var(--wms-surface-muted);
   color: var(--wms-text);
   border-color: var(--wms-border-strong);

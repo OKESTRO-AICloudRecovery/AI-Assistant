@@ -279,14 +279,19 @@ type LogRow = {
 
 // solution_type 은 자유 문자열 컬럼 — 화면에서만 알려진 값을 예쁘게 보여주고,
 // 미래 확장(예: "ansible") 이 들어와도 원문 문자열을 그대로 노출하도록 한다.
+// "ssh" 는 "node" 의 예전 이름이라(SAM 실행 경로 전환) 과거 이력도 Node 로 보여준다.
 const SOLUTION_TYPE_LABELS: Record<string, string> = {
   k8s: "K8s",
-  ssh: "SSH",
+  node: "Node",
+};
+const SOLUTION_TYPE_ALIASES: Record<string, string> = {
+  ssh: "node",
 };
 
 function SolutionTypeBadge({ value }: { value: string | null }) {
   if (!value) return null;
-  const key = value.trim().toLowerCase();
+  const raw = value.trim().toLowerCase();
+  const key = SOLUTION_TYPE_ALIASES[raw] ?? raw;
   const label = SOLUTION_TYPE_LABELS[key] ?? value;
   // 알려진 값은 전용 modifier 로 톤을 다르게. 그 외는 default 톤.
   const modifier = key in SOLUTION_TYPE_LABELS ? `solution-type--${key}` : "solution-type--other";
