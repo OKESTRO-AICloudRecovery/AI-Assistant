@@ -71,6 +71,19 @@ sudo kubectl apply -f node-diag-agent.yaml
 # (3) 확인 — 노드 수만큼 Running 이어야 합니다.
 kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
 
+  // 조치 경로 — SAM 이 승인된 해결책을 API server 로만 실행하기 위한 권한 · 토큰 · 노드 조치 에이전트.
+  const nodeActionApply = `# (1) SAM 조치용 권한(sam-actor) — 조회는 넓게, 변경은 허용 목록만. kube-system 변경은 정책으로 차단.
+sudo kubectl apply -f sam-actor-rbac.yaml
+
+# (2) 조치용 토큰 꺼내기 → WMS 노드 관리 > 이 클러스터 접속정보 편집 > '조치용 토큰' 칸에 등록
+sudo kubectl -n sam get secret sam-actor-token -o jsonpath='{.data.token}' | base64 -d; echo
+
+# (3) 노드 조치 에이전트 DaemonSet — 먼저 파일의 RUN_AS_USER 를 노드에서 명령을 실행할 계정으로 바꿉니다.
+sudo kubectl apply -f node-action-agent.yaml
+
+# (4) 확인 — 노드 수만큼 Ready(1/1) 이어야 합니다. Ready 가 아니면 logs 에 이유가 나옵니다.
+kubectl -n node-action get pods -o wide`;
+
   // 사설(HTTP) 레지스트리에서 이미지를 받을 때: 각 노드가 그 레지스트리를 신뢰하도록.
   const registriesYaml = `mirrors:
   "<레지스트리:포트>":              # 예: 10.0.2.122:5000
@@ -82,7 +95,10 @@ kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
       └─(발생)─> Alertmanager ─(webhook)─> n8n AlertWebhook
                                                 └─> SwitchByStatus
                                                      ├ firing   → ReAct 루프 → WMS 저장(소유 계정에만 표시)
-                                                     └ resolved → WMS 상태 갱신`;
+                                                     └ resolved → WMS 상태 갱신
+
+WMS 승인 ─> n8n ─> SAM ─(조치용 토큰)─> API server ─┬ k8s  해결책: kubectl
+                                                     └ node 해결책: 해당 노드의 조치 에이전트`;
 
   return (
     <div className="wms-page wms-page--wide">
@@ -200,9 +216,9 @@ kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
         </ul>
       </section>
 
-      {/* 6. Node-Diag 진단 에이전트 */}
+      {/* 6. 노드 에이전트 — 진단(Node-Diag)과 조치(Node-Action) */}
       <section className="cluster-import">
-        <h2 className="cluster-import__title">6. Node-Diag 진단 에이전트 (노드 직접 진단)</h2>
+        <h2 className="cluster-import__title">6. 노드 에이전트 — 진단과 조치</h2>
         <p className="cluster-import__sub">
           Prometheus/Loki/K8s API 는 알람의 <strong>증상</strong>은 주지만, 노드에서만 얻을 수 있는{" "}
           <strong>원인</strong>은 못 줍니다 — 어느 디렉터리·파일이 디스크를 먹는지(<code>du</code>),
@@ -217,7 +233,32 @@ kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
         </p>
         <pre>{nodeDiagApply}</pre>
         <p className="cluster-import__sub">
-          <strong>사설 레지스트리(HTTP)에서 이미지를 받는 경우</strong> — 에이전트 이미지가 퍼블릭
+          <strong>AI 해결책 실행(조치)</strong> — 운영자가 WMS 에서 승인한 해결책은 SAM 이 이 클러스터의{" "}
+          <strong>API server 를 통해서만</strong> 실행합니다. 쿠버네티스 해결책은{" "}
+          <strong>조치용 토큰</strong>으로 kubectl 을 실행하고, 노드 해결책은 각 노드의{" "}
+          <strong>조치 에이전트</strong>(node-action-agent)가 실행합니다. 노드에 SSH 를 열거나 계정 키를
+          맡길 필요가 없습니다.
+        </p>
+        <pre>{nodeActionApply}</pre>
+        <ul className="guide__list">
+          <li>
+            <strong>조치용 토큰</strong>은 MCP 가 쓰는 <strong>조회 토큰과 별개</strong>입니다. sam-actor
+            권한은 Deployment 패치·재시작, 파드 삭제, 노드 cordon, Chaos Mesh 실험 정지 같은 허용 목록뿐이고
+            Secret 조회와 kube-system 변경은 막혀 있습니다. 이 토큰이 없으면 이 클러스터에서는 해결책이
+            실행되지 않습니다.
+          </li>
+          <li>
+            <code>RUN_AS_USER</code> — 노드 해결책을 실행할 계정입니다. 모든 노드에 같은 이름으로 있고
+            로그인 셸과 비밀번호 없는 sudo 가 되어야 합니다. 비우면 root 로 실행합니다. 계정이 없는 노드의
+            에이전트는 Ready 가 되지 않으므로 그 노드의 해결책은 실행되지 않습니다.
+          </li>
+          <li>
+            조치 에이전트는 SAM 의 조치용 토큰이 맞는지 API server 로 확인한 요청만 실행하며, 외부 포트를
+            열지 않습니다.
+          </li>
+        </ul>
+        <p className="cluster-import__sub">
+          <strong>사설 레지스트리(HTTP)에서 이미지를 받는 경우</strong> — 에이전트(진단·조치) 이미지가 퍼블릭
           레지스트리에 있으면 이 단계는 필요 없습니다. 사설 레지스트리가 <strong>평문 HTTP</strong> 라면
           각 노드의 컨테이너 런타임이 그 레지스트리를 신뢰해야 pull 됩니다. k3s 기준으로 모든 노드에서:
         </p>
@@ -259,6 +300,10 @@ kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
           <li>
             MCP 는 <code>(account, cluster)</code> 로 그 환경의 Prometheus/Loki/K8s 접속정보를 골라
             해당 backend 에 직접 질의합니다.
+          </li>
+          <li>
+            운영자가 승인한 해결책은 SAM 이 그 클러스터의 <strong>조치용 토큰</strong>으로 API server 를
+            거쳐 실행합니다 — 쿠버네티스 해결책은 kubectl, 노드 해결책은 해당 노드의 조치 에이전트.
           </li>
         </ol>
       </section>
