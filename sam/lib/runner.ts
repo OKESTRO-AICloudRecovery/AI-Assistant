@@ -25,7 +25,7 @@ function isDangerousCommand(command: string): boolean {
   );
 }
 
-function isAllowedCommand(command: string): boolean {
+export function isAllowedCommand(command: string): boolean {
   const normalized = command.trim();
 
   if (normalized.length === 0) {

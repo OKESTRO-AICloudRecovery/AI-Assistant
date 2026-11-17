@@ -110,6 +110,92 @@ export async function getRouteInfo(
 }
 
 /**
+ * k8s apiserver 경로: 알람이 속한 클러스터를 찾는다.
+ *  - cluster: alerts.labels(JSON 문자열)의 cluster 라벨 (Prometheus external_labels)
+ *  - ownerId: 알람을 소유한 WMS 계정. 같은 cluster 이름이 여러 고객사에 있을 때 구분한다.
+ */
+export async function getAlertClusterScope(
+  alertId: number,
+): Promise<{ cluster: string | null; ownerId: string | null } | null> {
+  await initDb();
+
+  const result = await getPool().query<{
+    labels: string | null;
+    owner_id: string | null;
+  }>(`SELECT labels, owner_id FROM alerts WHERE id = $1;`, [alertId]);
+
+  if (result.rowCount === 0) {
+    return null;
+  }
+
+  const row = result.rows[0];
+  let cluster: string | null = null;
+  try {
+    const labels: unknown = row.labels ? JSON.parse(row.labels) : null;
+    const value =
+      labels && typeof labels === "object"
+        ? (labels as Record<string, unknown>).cluster
+        : null;
+    if (typeof value === "string" && value.trim()) {
+      cluster = value.trim();
+    }
+  } catch {
+    cluster = null;
+  }
+
+  return { cluster, ownerId: row.owner_id ?? null };
+}
+
+/**
+ * k8s apiserver 경로: cluster 종류 노드의 metadata(JSON 문자열)를 찾는다. 없으면 null.
+ * MCP(mcp_server/common/cluster_conn.py)와 같은 규칙 — ownerId 가 있으면 그 계정으로 한정하고,
+ * 없는데 같은 이름이 여러 계정에 걸쳐 있으면 어느 고객사인지 모호하므로 에러를 던진다.
+ */
+export async function findClusterMetadata(
+  cluster: string,
+  ownerId: string | null,
+): Promise<string | null> {
+  await initDb();
+
+  if (ownerId) {
+    const result = await getPool().query<{ metadata: string | null }>(
+      `
+      SELECT metadata FROM nodes
+      WHERE kind = 'cluster' AND cluster = $1 AND owner_id = $2
+      ORDER BY updated_at DESC
+      LIMIT 1;
+      `,
+      [cluster, ownerId],
+    );
+    return result.rowCount ? result.rows[0].metadata : null;
+  }
+
+  const result = await getPool().query<{
+    metadata: string | null;
+    owner_id: string | null;
+  }>(
+    `
+    SELECT metadata, owner_id FROM nodes
+    WHERE kind = 'cluster' AND cluster = $1
+    ORDER BY updated_at DESC;
+    `,
+    [cluster],
+  );
+
+  if (!result.rowCount) {
+    return null;
+  }
+
+  if (new Set(result.rows.map((row) => row.owner_id)).size > 1) {
+    throw new Error(
+      `cluster '${cluster}' 가 여러 계정에 등록돼 있어 어느 것인지 정할 수 없습니다`,
+    );
+  }
+
+  return result.rows[0].metadata;
+}
+
+/**
  * k8s executor의 실행 결과를 저장한다. (ssh는 AAM이 직접 저장하므로 호출하지 않음)
  * - alert_logs.result 갱신
  * - alerts.status = "done"
