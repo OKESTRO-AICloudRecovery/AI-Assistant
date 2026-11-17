@@ -54,7 +54,7 @@ spec:
         - operator: Exists
       containers:
         - name: node-action-agent
-          image: 10.0.2.41:5000/node-action-agent:1.0.0
+          image: 10.0.2.41:5000/node-action-agent:1.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9102

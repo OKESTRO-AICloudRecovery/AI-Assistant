@@ -55,7 +55,7 @@ Python 표준 라이브러리만 쓴다. 이 Mac 에서 amd64 로 빌드해 레�
 ```bash
 cd node-action-agent
 docker buildx build --builder desktop-linux --platform linux/amd64 \
-  -t 10.0.2.41:5000/node-action-agent:1.0.0 --push .
+  -t 10.0.2.41:5000/node-action-agent:1.0.1 --push .
 ```
 
 마스터에서 (레지스트리 pull 설정은 `infra/README.md` 의 registries.yaml 참고 — node-diag-agent 와 같다):
