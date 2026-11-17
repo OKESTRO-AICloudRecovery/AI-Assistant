@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { gateApproval } from "@/lib/approval";
 import { verifyRequestAuth } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { RollbackRequestSchema } from "@/lib/schema";
@@ -44,6 +45,19 @@ export async function POST(request: Request) {
   }
 
   const rollbackRequest = parsed.data;
+
+  // 승인 토큰 확인 (APPROVAL_MODE). 롤백도 실행이므로 WMS 가 서명한 rollback 단계와 맞아야 한다.
+  const gate = gateApproval("rollback", rollbackRequest.approval, {
+    alertId: rollbackRequest.alertId,
+    alertLogId: rollbackRequest.alertLogId,
+    phases: { rollback: rollbackRequest.rollback },
+  });
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { error: "approval rejected", reason: gate.reason },
+      { status: 403 },
+    );
+  }
 
   try {
     const routed = await routeRollback(rollbackRequest);

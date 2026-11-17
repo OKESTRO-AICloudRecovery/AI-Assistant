@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { gateApproval } from "@/lib/approval";
 import { verifyRequestAuth } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { RoutingRequestSchema } from "@/lib/schema";
@@ -40,6 +41,23 @@ export async function POST(request: Request) {
   }
 
   const routingRequest = parsed.data;
+
+  // 승인 토큰 확인 (APPROVAL_MODE). 실행 전에 해결책의 모든 단계를 한 번에 본다.
+  const gate = gateApproval("execute", routingRequest.approval, {
+    alertId: routingRequest.alertId,
+    alertLogId: routingRequest.alertLogId,
+    phases: {
+      prechecks: routingRequest.plan.prechecks,
+      actions: routingRequest.plan.actions,
+      rollback: routingRequest.plan.rollback,
+    },
+  });
+  if (!gate.allowed) {
+    return NextResponse.json(
+      { error: "approval rejected", reason: gate.reason },
+      { status: 403 },
+    );
+  }
 
   try {
     const outcome = await routeSolution(routingRequest);

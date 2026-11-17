@@ -54,7 +54,7 @@ spec:
         - operator: Exists
       containers:
         - name: node-action-agent
-          image: 10.0.2.41:5000/node-action-agent:1.0.1
+          image: 10.0.2.41:5000/node-action-agent:1.1.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9102
@@ -77,6 +77,14 @@ spec:
               value: "600"
             - name: MAX_CONCURRENT
               value: "2"
+          # 승인 토큰 확인 설정 (5단계) — ConfigMap 이 없으면 확인하지 않는다(APPROVAL_MODE 기본 off).
+          #   sudo kubectl -n node-action create configmap node-action-approval \
+          #     --from-literal=APPROVAL_MODE=log --from-literal=WMS_APPROVAL_PUBLIC_KEY=<공개키 PEM 을 base64 한 줄로>
+          #   값을 바꾼 뒤에는: sudo kubectl -n node-action rollout restart ds/node-action-agent
+          envFrom:
+            - configMapRef:
+                name: node-action-approval
+                optional: true
           securityContext:
             # 호스트 mount 네임스페이스 진입(nsenter -m)에 필요
             privileged: true

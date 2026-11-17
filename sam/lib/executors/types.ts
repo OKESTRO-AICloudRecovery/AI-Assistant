@@ -17,6 +17,8 @@ export type RollbackContext = {
   /** k8s {{NODE}} 치환용 노드 이름. DB(alert_logs.result)에서 복원. ssh는 미사용. */
   node: string | null;
   rollback: Step[];
+  /** WMS 가 롤백 요청 때 서명한 승인 토큰 (노드 에이전트에 그대로 넘긴다). 없으면 null */
+  approval: string | null;
 };
 
 /**

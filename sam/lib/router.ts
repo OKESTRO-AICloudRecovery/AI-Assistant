@@ -101,6 +101,7 @@ export async function routeRollback(
     targetHost: routeInfo.targetHost,
     node: routeInfo.node,
     rollback: request.rollback,
+    approval: request.approval ?? null,
   };
 
   logger.info(

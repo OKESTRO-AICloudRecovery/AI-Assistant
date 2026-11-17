@@ -125,9 +125,10 @@ function runNodeStep(
   step: Step,
   targetHost: string,
   phase: StepPhase,
+  approval: string | null,
 ): Promise<StepExecutionResult> {
   return target.via === "agent"
-    ? runStepViaAgent(step, target, targetHost, phase)
+    ? runStepViaAgent(step, target, targetHost, phase, approval)
     : runStep(step, targetHost, phase);
 }
 
@@ -152,6 +153,7 @@ export const sshExecutor: SolutionExecutor = {
     });
     const nodeTarget = await resolveNodeTarget(request.alertId, targetHost);
     const via = describeNodeTarget(nodeTarget);
+    const approval = request.approval ?? null;
 
     logger.info(
       {
@@ -171,7 +173,7 @@ export const sshExecutor: SolutionExecutor = {
     let overallStatus: OverallStatus = "SUCCESS";
 
     for (const step of request.plan.prechecks) {
-      const result = await runNodeStep(nodeTarget, step, targetHost, "precheck");
+      const result = await runNodeStep(nodeTarget, step, targetHost, "precheck", approval);
       precheckResults.push(result);
       if (result.status !== "SUCCESS") {
         overallStatus = "PRECHECK_FAILED";
@@ -182,7 +184,7 @@ export const sshExecutor: SolutionExecutor = {
     let actionFailed = false;
     if (overallStatus === "SUCCESS") {
       for (const step of request.plan.actions) {
-        const result = await runNodeStep(nodeTarget, step, targetHost, "action");
+        const result = await runNodeStep(nodeTarget, step, targetHost, "action", approval);
         actionResults.push(result);
         if (result.status !== "SUCCESS") {
           actionFailed = true;
@@ -197,7 +199,7 @@ export const sshExecutor: SolutionExecutor = {
       } else {
         let rollbackFailed = false;
         for (const step of request.plan.rollback) {
-          const result = await runNodeStep(nodeTarget, step, targetHost, "rollback");
+          const result = await runNodeStep(nodeTarget, step, targetHost, "rollback", approval);
           rollbackResults.push(result);
           if (result.status === "FAILED") rollbackFailed = true;
         }
@@ -249,6 +251,7 @@ export const sshExecutor: SolutionExecutor = {
 
     const targetHost = context.targetHost;
     const nodeTarget = await resolveNodeTarget(context.alertId, targetHost);
+    const approval = context.approval;
 
     logger.info(
       {
@@ -266,7 +269,7 @@ export const sshExecutor: SolutionExecutor = {
     let rollbackFailed = false;
 
     for (const step of context.rollback) {
-      const result = await runNodeStep(nodeTarget, step, targetHost, "rollback");
+      const result = await runNodeStep(nodeTarget, step, targetHost, "rollback", approval);
       rollbackResults.push(result);
       if (result.status === "FAILED") rollbackFailed = true;
     }

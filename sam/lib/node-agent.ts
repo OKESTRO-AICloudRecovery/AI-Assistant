@@ -93,6 +93,7 @@ export async function runStepViaAgent(
   target: AgentNodeTarget,
   targetHost: string,
   phase: StepPhase,
+  approval: string | null = null,
 ): Promise<StepExecutionResult> {
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
@@ -168,6 +169,9 @@ export async function runStepViaAgent(
         command: step.command,
         phase,
         timeoutSec,
+        // 승인 토큰 확인용 (에이전트의 APPROVAL_MODE 가 정한다): 이 단계가 승인 목록에 있는지 본다
+        stepId: step.id,
+        ...(approval ? { approval } : {}),
       }),
       // 에이전트 쪽 상한 + apiserver 왕복 여유
       timeoutMs: timeoutSec * 1000 + 30000,

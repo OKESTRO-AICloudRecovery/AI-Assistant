@@ -39,6 +39,7 @@ WMS ──POST /api/rollback─▶ SAM ─(status gate)→ 원 실행기로 롤�
 - `CLUSTER_SECRET_KEY` — apiserver 경로에서 WMS 접속정보(조치용 토큰) 복호화 키. WMS 와 같은 값 (없으면 `AUTH_SECRET`)
 - `K8S_COMMAND_TIMEOUT_MS`(기본 120000) · `K8S_MAX_OUTPUT_BYTES`(기본 262144) · `K8S_SERVER_DRY_RUN`(기본 `false`) — apiserver 경로 전용
 - `NODE_EXEC_MODE` — node 타입 실행 경로 `ssh`(기본) / `agent`. `NODE_AGENT_NAMESPACE`(기본 `node-action`) · `NODE_AGENT_PORT`(기본 9102) · `NODE_COMMAND_TIMEOUT_MS`(기본 120000) 는 agent 경로 전용
+- `APPROVAL_MODE` — 승인 토큰 확인 `off`(기본) / `log` / `enforce`, `WMS_APPROVAL_PUBLIC_KEY` — WMS 서명 공개키(아래 승인 토큰)
 - `SAM_COMMAND_FILTER` — 위험 명령 차단 필터 (기본 `false`)
 - `SAM_ROLLBACK_ALLOWED_STATUSES` — 롤백 허용 status (기본 `done,resolved`)
 - `DATABASE_URL` — alerts / alert_logs PostgreSQL
@@ -83,6 +84,24 @@ K8S_SERVER_DRY_RUN=true
 
 켜기 — 클러스터에 `infra/daemonsets/node-action-agent.yaml` 을 적용하고(조치용 토큰은 k8s 경로와 같은 것), `.env.sam` 에
 `NODE_EXEC_MODE=agent` 를 넣고 `docker compose up -d --no-deps --force-recreate sam`. 되돌리기는 그 줄을 지우고 같은 명령.
+
+## 승인 토큰 (`APPROVAL_MODE`)
+
+운영자가 WMS 에서 승인한 해결책의 단계만 실행되게 한다 (설계: `design/EXECUTION-PATH.md` 5단계 · 3-3).
+
+- WMS 가 승인 · 롤백 때 Ed25519 로 서명한 토큰(`approval`)을 n8n 이 그대로 싣는다 — 형식 `v1.<payload>.<signature>`,
+  payload 에 종류(execute / rollback) · alertId · alertLogId · cluster · 만료(10분) · **승인된 단계 목록 `[id, command]`**
+- SAM 은 실행 전에 요청의 모든 단계가 그 목록에 그대로 있는지, 종류 · alertId · alertLogId · 서명 · 만료를 확인한다
+  (n8n 이 의미 없는 rollback 을 비워도 승인된 것의 일부라 통과). 노드 해결책은 토큰과 단계 id 를 에이전트에도 넘겨 한 번 더 확인
+- `off`(기본) 확인 안 함 → `log` 결과만 기록 → `enforce` 실패면 403. 만료 안에서 같은 토큰을 다시 쓰는 것은 막지 않는다
+
+키 만들기(한 번, 비밀키는 WMS `.env` 에만):
+
+```bash
+openssl genpkey -algorithm ed25519 -out wms-approval.key
+base64 -w0 wms-approval.key; echo                                # → WMS .env 의 WMS_APPROVAL_SIGNING_KEY
+openssl pkey -in wms-approval.key -pubout | base64 -w0; echo     # → .env.sam 의 WMS_APPROVAL_PUBLIC_KEY · 에이전트 ConfigMap
+```
 
 ## 개발
 

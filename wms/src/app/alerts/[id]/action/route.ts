@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
+import { approvalSteps, clusterOf, signApproval } from "@/lib/approval";
 
 // 원본 AlertController@action의 동작을 그대로 옮긴다.
 // - approved/rejected 검증
@@ -175,6 +176,18 @@ export async function POST(
         approvedAt: decision === "approved" ? decisionUtc : undefined,
         rejectedAt: decision === "rejected" ? decisionUtc : undefined,
         plan: planData,
+        // 승인 토큰 — 이 해결책의 단계만 실행하도록 WMS 가 서명 (서명 키가 없으면 생략).
+        // n8n 이 SAM 요청에 그대로 싣고, SAM · node-action-agent 가 확인한다.
+        approval:
+          decision === "approved" && planData
+            ? signApproval({
+                kind: "execute",
+                alertId: alert.id,
+                alertLogId: updatedLog?.id ?? null,
+                cluster: clusterOf(alert.labels),
+                steps: approvalSteps(planData),
+              }) ?? undefined
+            : undefined,
       };
 
       const payload = [payloadObject];

@@ -32,7 +32,15 @@ SAM ─(kubectl, 조치용 토큰)→ 클러스터 apiserver pods/proxy ─→ n
 - 이 파드의 ServiceAccount 에는 RBAC 를 붙이지 않는다 (SelfSubjectReview 는 보낸 토큰의 권한으로 호출)
 - 외부 포트 없음 (hostPort · NodePort 없음). sam-actor 의 pods/proxy create 권한은 `node-action` 네임스페이스에만
 - 로그(JSON 한 줄)에는 명령 앞부분 · 단계 · 종료 코드만 남기고 토큰은 남기지 않는다
-- 승인 토큰(WMS 서명) 검증은 5단계에서 더한다
+- **승인 토큰**(5단계): `APPROVAL_MODE` 가 `log` · `enforce` 면 본문의 `approval`(WMS 가 Ed25519 로 서명한 토큰)에
+  실행할 단계의 `[stepId, command]` 가 그대로 있는지 · 서명 · 만료를 확인한다. `enforce` 면 실패 시 403.
+  sam-actor 토큰을 가진 쪽이 SAM 을 거치지 않고 임의 명령을 보내는 경우를 막는다. 설정은 ConfigMap `node-action-approval`:
+
+  ```bash
+  sudo kubectl -n node-action create configmap node-action-approval \
+    --from-literal=APPROVAL_MODE=log --from-literal=WMS_APPROVAL_PUBLIC_KEY=<공개키 PEM 을 base64 한 줄로>
+  sudo kubectl -n node-action rollout restart ds/node-action-agent
+  ```
 
 ## 환경변수
 
@@ -47,15 +55,17 @@ SAM ─(kubectl, 조치용 토큰)→ 클러스터 apiserver pods/proxy ─→ n
 | `MAX_COMMAND_LENGTH` | `4000` | 명령 길이 상한 |
 | `MAX_CONCURRENT` | `2` | 동시 실행 상한 |
 | `APISERVER_URL` / `APISERVER_CA` | in-cluster | 토큰 확인에 쓸 apiserver 와 CA |
+| `APPROVAL_MODE` | `off` | 승인 토큰 확인 `off` / `log` / `enforce` (ConfigMap `node-action-approval`) |
+| `WMS_APPROVAL_PUBLIC_KEY` | | WMS 서명 공개키 (Ed25519 PEM 을 base64 한 줄로) |
 
 ## 빌드 · 배포
 
-Python 표준 라이브러리만 쓴다. 이 Mac 에서 amd64 로 빌드해 레지스트리에 올린다.
+Python 표준 라이브러리와 cryptography(승인 토큰 검증) 하나를 쓴다. 이 Mac 에서 amd64 로 빌드해 레지스트리에 올린다.
 
 ```bash
 cd node-action-agent
 docker buildx build --builder desktop-linux --platform linux/amd64 \
-  -t 10.0.2.41:5000/node-action-agent:1.0.1 --push .
+  -t 10.0.2.41:5000/node-action-agent:1.1.0 --push .
 ```
 
 마스터에서 (레지스트리 pull 설정은 `infra/README.md` 의 registries.yaml 참고 — node-diag-agent 와 같다):

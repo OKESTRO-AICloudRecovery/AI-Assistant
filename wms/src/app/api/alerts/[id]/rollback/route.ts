@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { getSession } from "@/lib/session";
 import { extractCleanRollback } from "@/lib/rollback";
 import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
+import { approvalSteps, clusterOf, signApproval } from "@/lib/approval";
 
 // 사용자가 done/resolved 알람의 한 plan log 에 대해 "롤백" 버튼을 누르면 호출되는 엔드포인트.
 // 실제 롤백 명령 실행은 SRM(외부 서비스)이 담당 — 여기서는 그 서비스로 POST 전달만 한다.
@@ -98,6 +99,15 @@ export async function POST(
     headers.Authorization = `Bearer ${token.trim()}`;
   }
 
+  // 롤백도 실행이므로 보내는 rollback 단계 그대로 승인 토큰을 서명한다 (서명 키가 없으면 생략).
+  const approval = signApproval({
+    kind: "rollback",
+    alertId,
+    alertLogId: log.id,
+    cluster: clusterOf(alert.labels),
+    steps: approvalSteps({ rollback }, ["rollback"]),
+  });
+
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -106,6 +116,7 @@ export async function POST(
         alertId,
         alertLogId: log.id,
         rollback,
+        ...(approval ? { approval } : {}),
       }),
     });
 
