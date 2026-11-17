@@ -21,3 +21,6 @@ dist/
 *.key
 id_rsa
 id_ed25519
+
+# 보고서·논문·특허·기술문서 작업 폴더 (최상위 docs/ 만 — event-gateway/docs 같은 코드 폴더 안 docs 는 커밋)
+/docs/
