@@ -52,6 +52,9 @@ export const RoutingRequestSchema = z
     targetHost: z.string().nullish(),
 
     plan: PlanSchema,
+
+    // WMS 가 승인 때 서명한 승인 토큰 (n8n 이 그대로 전달). 없을 수 있다 — APPROVAL_MODE 가 정한다.
+    approval: z.string().nullish(),
   })
   .refine(
     (value) =>
@@ -72,6 +75,8 @@ export const RollbackRequestSchema = z.object({
   alertId: z.coerce.number().int().positive(),
   alertLogId: z.coerce.number().int().positive(),
   rollback: z.array(StepSchema).min(1),
+  // WMS 가 롤백 요청 때 서명한 승인 토큰. 없을 수 있다 — APPROVAL_MODE 가 정한다.
+  approval: z.string().nullish(),
 });
 
 export type Step = z.infer<typeof StepSchema>;

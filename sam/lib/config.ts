@@ -179,6 +179,25 @@ export const config = {
     commandTimeoutMs: optionalNumber("NODE_COMMAND_TIMEOUT_MS", 120000),
   },
 
+  /**
+   * 승인 토큰 확인 (design/EXECUTION-PATH 5단계).
+   * WMS 가 승인 · 롤백 때 서명한 토큰(요청의 approval)에 실행하려는 모든 단계가 들어 있는지 본다.
+   *  - "off"(기본): 확인하지 않는다 (토큰이 오면 노드 에이전트에는 그대로 넘긴다)
+   *  - "log": 확인하고 결과만 로그로 남긴다 — 실패해도 실행
+   *  - "enforce": 확인에 실패하면 실행하지 않고 403
+   * 알 수 없는 값은 log 로 본다 (실행은 막지 않되 확인 결과는 남긴다).
+   */
+  approval: {
+    mode: ((): "off" | "log" | "enforce" => {
+      const raw = optional("APPROVAL_MODE", "off").trim().toLowerCase();
+      return raw === "off" || raw === "enforce" ? raw : "log";
+    })(),
+    /** WMS 서명 공개키 — Ed25519 공개키 PEM(SPKI) 을 base64 한 줄로 (PEM 그대로도 받음) */
+    get publicKey(): string {
+      return getEnv("WMS_APPROVAL_PUBLIC_KEY") ?? "";
+    },
+  },
+
   command: {
     maxCommandLength: optionalNumber("SAM_MAX_COMMAND_LENGTH", 2000),
 
