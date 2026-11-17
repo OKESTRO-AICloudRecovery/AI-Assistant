@@ -20,6 +20,38 @@ export type K8sTarget =
   | { via: "ssh"; host: string; note?: string }
   | { via: "apiserver"; conn: ActionConn };
 
+export type AlertActionConn =
+  | { ok: true; conn: ActionConn; node: string | null }
+  | { ok: false; reason: string };
+
+/**
+ * 알람의 cluster 라벨(+ 소유 계정)로 WMS 클러스터 접속정보를 찾아 조치용 토큰을 꺼낸다.
+ * k8s apiserver 경로와 노드 에이전트 경로가 같이 쓴다. DB 오류 · 모호한 cluster 는 예외로 올린다.
+ */
+export async function loadAlertActionConn(
+  alertId: number,
+): Promise<AlertActionConn> {
+  const scope = await getAlertClusterScope(alertId);
+  if (!scope) return { ok: false, reason: `alert ${alertId} 없음` };
+  if (!scope.cluster) return { ok: false, reason: "알람에 cluster 라벨 없음" };
+
+  const metadata = await findClusterMetadata(scope.cluster, scope.ownerId);
+  if (metadata === null) {
+    return { ok: false, reason: `WMS 에 cluster '${scope.cluster}' 가 등록되지 않음` };
+  }
+
+  const parsed = parseActionConn(
+    scope.cluster,
+    metadata,
+    config.k8sExec.secretKey,
+  );
+  if (!parsed.ok) {
+    return { ok: false, reason: `cluster '${scope.cluster}': ${parsed.reason}` };
+  }
+
+  return { ok: true, conn: parsed.conn, node: scope.node };
+}
+
 /**
  * K8S_EXEC_MODE=apiserver 이고 알람 클러스터에 조치용 토큰이 등록돼 있을 때만 apiserver 경로를 고른다.
  * 그 밖에는 모두 지금의 SSH 경로로 실행한다 — 새 경로가 준비되지 않았다고 조치가 멈추지 않게.
@@ -43,25 +75,9 @@ export async function resolveK8sTarget(alertId: number): Promise<K8sTarget> {
   };
 
   try {
-    const scope = await getAlertClusterScope(alertId);
-    if (!scope) return fallback(`alert ${alertId} 없음`);
-    if (!scope.cluster) return fallback("알람에 cluster 라벨 없음");
-
-    const metadata = await findClusterMetadata(scope.cluster, scope.ownerId);
-    if (metadata === null) {
-      return fallback(`WMS 에 cluster '${scope.cluster}' 가 등록되지 않음`);
-    }
-
-    const parsed = parseActionConn(
-      scope.cluster,
-      metadata,
-      config.k8sExec.secretKey,
-    );
-    if (!parsed.ok) {
-      return fallback(`cluster '${scope.cluster}': ${parsed.reason}`);
-    }
-
-    return { via: "apiserver", conn: parsed.conn };
+    const loaded = await loadAlertActionConn(alertId);
+    if (!loaded.ok) return fallback(loaded.reason);
+    return { via: "apiserver", conn: loaded.conn };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return fallback(`접속정보 조회 실패: ${message}`);

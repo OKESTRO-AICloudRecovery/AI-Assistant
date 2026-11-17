@@ -55,7 +55,12 @@ class OutputBuffer {
 export async function runKubectlCommand(
   conn: ActionConn,
   command: string,
-  options: { timeoutMs?: number; maxOutputBytes?: number } = {},
+  options: {
+    timeoutMs?: number;
+    maxOutputBytes?: number;
+    /** stdin 으로 넘길 내용 (예: kubectl create --raw … -f - 의 요청 본문). 명령줄에 남기지 않으려고 쓴다 */
+    input?: string;
+  } = {},
 ): Promise<LocalCommandResult> {
   const timeoutMs = options.timeoutMs ?? config.k8sExec.commandTimeoutMs;
   const limit = options.maxOutputBytes ?? config.k8sExec.maxOutputBytes;
@@ -96,7 +101,7 @@ export async function runKubectlCommand(
             HOME: dir,
             KUBECONFIG: kubeconfig,
           },
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
           // 프로세스 그룹 리더로 띄워 타임아웃 때 자식(파이프 뒤 명령 포함)까지 함께 종료한다.
           detached: true,
           ...(dropPrivileges ? { uid: NOBODY, gid: NOBODY } : {}),
@@ -118,6 +123,11 @@ export async function runKubectlCommand(
 
       child.stdout?.on("data", (data: Buffer) => stdout.push(data));
       child.stderr?.on("data", (data: Buffer) => stderr.push(data));
+      if (options.input !== undefined) {
+        // 자식이 stdin 을 다 읽기 전에 끝나도(EPIPE) SAM 이 죽지 않게 오류를 삼킨다 — 결과는 종료 코드로 판단
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(options.input);
+      }
 
       child.on("error", (error) => {
         const err = stderr.text();

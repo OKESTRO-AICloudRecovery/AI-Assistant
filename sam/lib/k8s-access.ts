@@ -162,6 +162,108 @@ export function ensureSudoKubectl(command: string): string {
   return command.replace(/(^|[;&|(\n]\s*)kubectl\b/g, "$1sudo kubectl");
 }
 
+// ──────────────────────────────────────────────
+// 노드 에이전트(node-action-agent) 경로
+// ──────────────────────────────────────────────
+
+export const K8S_NAME = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+const POD_NAME = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
+
+export type AgentPod = { name: string; nodeName: string; hostIP: string };
+
+/**
+ * node-action-agent 파드 목록(kubectl get pods -o json)에서 대상 노드의 파드를 고른다.
+ * hints 를 앞에서부터(알람 node 라벨 → 대상 호스트 이름 또는 IP) 차례로 보며, 파드의 spec.nodeName
+ * 이나 status.hostIP 가 같고 Running · Ready 인 파드를 돌려준다. 없으면 null.
+ */
+export function selectAgentPod(
+  podList: unknown,
+  hints: (string | null | undefined)[],
+): AgentPod | null {
+  const items =
+    podList && typeof podList === "object" && Array.isArray((podList as { items?: unknown }).items)
+      ? ((podList as { items: unknown[] }).items)
+      : [];
+
+  type PodLike = {
+    metadata?: { name?: string };
+    spec?: { nodeName?: string };
+    status?: {
+      phase?: string;
+      hostIP?: string;
+      conditions?: { type?: string; status?: string }[];
+    };
+  };
+
+  const ready: AgentPod[] = [];
+  for (const item of items as PodLike[]) {
+    const name = item?.metadata?.name ?? "";
+    const isReady =
+      item?.status?.phase === "Running" &&
+      (item.status.conditions ?? []).some((c) => c.type === "Ready" && c.status === "True");
+    if (name && POD_NAME.test(name) && isReady) {
+      ready.push({
+        name,
+        nodeName: item.spec?.nodeName ?? "",
+        hostIP: item.status?.hostIP ?? "",
+      });
+    }
+  }
+
+  for (const hint of hints) {
+    const wanted = typeof hint === "string" ? hint.trim().toLowerCase() : "";
+    if (!wanted) continue;
+    const pod = ready.find(
+      (p) => p.nodeName.toLowerCase() === wanted || (p.hostIP !== "" && p.hostIP === wanted),
+    );
+    if (pod) return pod;
+  }
+  return null;
+}
+
+/** apiserver pods/proxy 로 에이전트의 /v1/run 을 부르는 경로. 셸에 넣으므로 이름을 엄격히 검사한다. */
+export function agentRunPath(namespace: string, pod: string, port: number): string {
+  if (!K8S_NAME.test(namespace)) throw new Error(`잘못된 네임스페이스 이름: ${namespace}`);
+  if (!POD_NAME.test(pod)) throw new Error(`잘못된 파드 이름: ${pod}`);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`잘못된 포트: ${port}`);
+  }
+  return `/api/v1/namespaces/${namespace}/pods/${pod}:${port}/proxy/v1/run`;
+}
+
+export type AgentRunResult = {
+  status: "SUCCESS" | "FAILED";
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+};
+
+/** 에이전트 /v1/run 응답(JSON)을 단계 결과로 읽는다. 성공 여부는 exitCode 로 다시 정한다. */
+export function parseAgentResponse(
+  raw: string,
+): { ok: true; result: AgentRunResult } | { ok: false; reason: string } {
+  const text = raw.trim();
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: `에이전트 응답을 읽지 못함: ${text.slice(0, 300)}` };
+  }
+  const d = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  if (typeof d.exitCode !== "number" || !Number.isInteger(d.exitCode)) {
+    return { ok: false, reason: `에이전트 응답 형식이 다름: ${text.slice(0, 300)}` };
+  }
+  return {
+    ok: true,
+    result: {
+      status: d.exitCode === 0 ? "SUCCESS" : "FAILED",
+      stdout: typeof d.stdout === "string" ? d.stdout : "",
+      stderr: typeof d.stderr === "string" ? d.stderr : "",
+      exitCode: d.exitCode,
+    },
+  };
+}
+
 // --dry-run=server 를 받는 변경 명령
 const MUTATING_VERBS = new Set([
   "apply",

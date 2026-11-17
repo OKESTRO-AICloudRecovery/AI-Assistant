@@ -162,6 +162,23 @@ export const config = {
     },
   },
 
+  /**
+   * node 타입(예전 ssh) 실행 경로 (design/EXECUTION-PATH 4단계).
+   *  - "ssh"(기본): 지금처럼 대상 노드에 SSH (위 ssh 블록). 아래 나머지 설정은 쓰이지 않는다.
+   *  - "agent": 알람 클러스터의 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent 가 실행.
+   *    조치용 토큰이나 그 노드의 에이전트 파드를 못 찾으면 그 요청은 SSH 로 실행하고 이유를 결과(execPathNote)에 남긴다.
+   * 이미지만 바꿔서는 동작이 바뀌지 않도록 기본값을 ssh 로 둔다. 조치용 토큰 복호화 키는 위 k8sExec 와 같다.
+   */
+  nodeExec: {
+    mode: (optional("NODE_EXEC_MODE", "ssh").trim().toLowerCase() === "agent"
+      ? "agent"
+      : "ssh") as "ssh" | "agent",
+    agentNamespace: optional("NODE_AGENT_NAMESPACE", "node-action"),
+    agentPort: optionalNumber("NODE_AGENT_PORT", 9102),
+    /** 명령 하나의 실행 시간 상한 (에이전트에 timeoutSec 로 넘긴다). 기본 120초 */
+    commandTimeoutMs: optionalNumber("NODE_COMMAND_TIMEOUT_MS", 120000),
+  },
+
   command: {
     maxCommandLength: optionalNumber("SAM_MAX_COMMAND_LENGTH", 2000),
 

@@ -14,18 +14,22 @@ k3s 클러스터의 메트릭·로그·알람 인프라 매니페스트.
 | kube-state-metrics | k8s 리소스 상태 메트릭화 | Deployment |
 | node-exporter | 노드 OS 메트릭 | DaemonSet |
 | node-diag-agent | 노드 파일시스템 on-demand 진단 (df/du/inode/deleted, read-only) | DaemonSet |
+| node-action-agent | SAM 노드 해결책 실행 (nsenter, sam-actor 토큰 확인 후) | DaemonSet (`node-action` 네임스페이스) |
 
 ## 알람 흐름
 
 ```
-Prometheus → Alertmanager → n8n → AI Agent → WMS 승인 → AAM → SSH 조치
+Prometheus → Alertmanager → n8n → AI Agent → WMS 승인 → SAM 조치
+                                                         ├ k8s : apiserver 로 kubectl (sam-actor 토큰)
+                                                         └ node: apiserver pods/proxy → node-action-agent
+                                                           (SAM 의 K8S_EXEC_MODE · NODE_EXEC_MODE 를 끄면 SSH)
 ```
 
 ## 디렉토리
 
 ```
 base/         네임스페이스
-daemonsets/   node-exporter, promtail, node-diag-agent
+daemonsets/   node-exporter, promtail, node-diag-agent, node-action-agent
 monitoring/   Loki, Prometheus, Alertmanager, Grafana, KSM
 rbac/         K8s MCP 읽기 전용 RBAC(+pods/proxy) + kubeconfig 생성 스크립트, SAM 조치용 RBAC(sam-actor) (마스터에서 실행)
 fault-test/   장애 유발 테스트 매니페스트

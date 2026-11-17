@@ -8,7 +8,7 @@ SAM은 n8n이 생성한 해결책(solution)을 **타입(`type`)에 맞게 실행
 
 | `type` | 실행 방식                                                         |
 | ------ | --------------------------------------------------------------- |
-| `node` (예전 이름 `ssh`) | 문제 노드(임의 호스트)에 **직접 SSH** 접속해 명령 실행. `ssh` 로 와도 같은 타입으로 받는다 |
+| `node` (예전 이름 `ssh`) | 기본: 문제 노드(임의 호스트)에 **직접 SSH** 접속해 명령 실행. `ssh` 로 와도 같은 타입으로 받는다<br>`NODE_EXEC_MODE=agent`: 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 **node-action-agent** 가 실행 (에이전트를 못 찾으면 SSH) |
 | `k8s`  | 기본: k3s 마스터 노드에 SSH 접속해 `kubectl` 명령 실행 (`{{NODE}}` 치환 지원, sudo 없는 `kubectl` 은 `sudo kubectl` 로 실행)<br>`K8S_EXEC_MODE=apiserver`: WMS 에 등록된 **조치용 토큰**으로 SAM 안에서 `kubectl` 실행 (토큰이 없는 클러스터는 SSH) |
 
 ## 흐름
@@ -38,6 +38,7 @@ WMS ──POST /api/rollback─▶ SAM ─(status gate)→ 원 실행기로 롤�
 - `K8S_EXEC_MODE` — k8s 타입 실행 경로 `ssh`(기본) / `apiserver`
 - `CLUSTER_SECRET_KEY` — apiserver 경로에서 WMS 접속정보(조치용 토큰) 복호화 키. WMS 와 같은 값 (없으면 `AUTH_SECRET`)
 - `K8S_COMMAND_TIMEOUT_MS`(기본 120000) · `K8S_MAX_OUTPUT_BYTES`(기본 262144) · `K8S_SERVER_DRY_RUN`(기본 `false`) — apiserver 경로 전용
+- `NODE_EXEC_MODE` — node 타입 실행 경로 `ssh`(기본) / `agent`. `NODE_AGENT_NAMESPACE`(기본 `node-action`) · `NODE_AGENT_PORT`(기본 9102) · `NODE_COMMAND_TIMEOUT_MS`(기본 120000) 는 agent 경로 전용
 - `SAM_COMMAND_FILTER` — 위험 명령 차단 필터 (기본 `false`)
 - `SAM_ROLLBACK_ALLOWED_STATUSES` — 롤백 허용 status (기본 `done,resolved`)
 - `DATABASE_URL` — alerts / alert_logs PostgreSQL
@@ -68,6 +69,20 @@ K8S_SERVER_DRY_RUN=true
 ```
 
 를 넣고 `docker compose up -d --no-deps sam`. 되돌리기는 `K8S_EXEC_MODE` 를 지우거나 `ssh` 로 바꾸고 같은 명령.
+
+## node 에이전트 경로 (`NODE_EXEC_MODE=agent`)
+
+노드에 SSH 대신 그 노드의 `node-action-agent`(DaemonSet)로 실행한다 (설계: `design/EXECUTION-PATH.md` 4단계, 에이전트: `node-action-agent/README.md`).
+
+1. k8s apiserver 경로와 같은 방식으로 알람의 `cluster` 라벨 → WMS 조치용 토큰을 꺼낸다
+2. 그 토큰으로 `kubectl -n node-action get pods -l app=node-action-agent` → 알람 `node` 라벨, 없으면 대상 호스트(이름 또는 IP)와
+   `spec.nodeName` · `status.hostIP` 가 같은 Running · Ready 파드를 고른다
+3. `kubectl create --raw /api/v1/namespaces/node-action/pods/<pod>:9102/proxy/v1/run -f -` 로 실행 요청.
+   본문(`token` · `command` · `phase` · `timeoutSec`)은 stdin 으로만 넘긴다. 에이전트는 토큰이 sam-actor 인지 apiserver 로 확인한 뒤 실행
+4. 명령 통제 · DRY_RUN(precheck 만 실행) 규칙과 결과 형식은 SSH 경로와 같다. 결과 `execPath` 가 `agent` / `ssh`, 에이전트를 못 쓰면 `execPathNote` 에 이유
+
+켜기 — 클러스터에 `infra/daemonsets/node-action-agent.yaml` 을 적용하고(조치용 토큰은 k8s 경로와 같은 것), `.env.sam` 에
+`NODE_EXEC_MODE=agent` 를 넣고 `docker compose up -d --no-deps --force-recreate sam`. 되돌리기는 그 줄을 지우고 같은 명령.
 
 ## 개발
 
