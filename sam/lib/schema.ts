@@ -39,8 +39,10 @@ export const RoutingRequestSchema = z
     approvedBy: z.string().min(1).default("system"),
     approvedAt: z.string().min(1),
 
-    instance: z.string().optional(),
-    targetHost: z.string().optional(),
+    // n8n이 k8s 타입일 때 targetHost를 명시적 null로 보내므로 nullish로 허용.
+    // (optional()은 undefined만 허용하고 null은 거부하여 400을 유발함)
+    instance: z.string().nullish(),
+    targetHost: z.string().nullish(),
 
     plan: PlanSchema,
   })
