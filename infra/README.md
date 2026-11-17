@@ -27,7 +27,7 @@ Prometheus → Alertmanager → n8n → AI Agent → WMS 승인 → AAM → SSH 
 base/         네임스페이스
 daemonsets/   node-exporter, promtail, node-diag-agent
 monitoring/   Loki, Prometheus, Alertmanager, Grafana, KSM
-rbac/         K8s MCP 읽기 전용 RBAC(+pods/proxy) + kubeconfig 생성 스크립트 (마스터에서 실행)
+rbac/         K8s MCP 읽기 전용 RBAC(+pods/proxy) + kubeconfig 생성 스크립트, SAM 조치용 RBAC(sam-actor) (마스터에서 실행)
 fault-test/   장애 유발 테스트 매니페스트
 ```
 
