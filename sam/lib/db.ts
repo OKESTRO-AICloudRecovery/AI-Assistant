@@ -110,13 +110,18 @@ export async function getRouteInfo(
 }
 
 /**
- * k8s apiserver 경로: 알람이 속한 클러스터를 찾는다.
+ * k8s apiserver 경로 · 노드 에이전트 경로: 알람이 속한 클러스터를 찾는다.
  *  - cluster: alerts.labels(JSON 문자열)의 cluster 라벨 (Prometheus external_labels)
  *  - ownerId: 알람을 소유한 WMS 계정. 같은 cluster 이름이 여러 고객사에 있을 때 구분한다.
+ *  - node: alerts.labels 의 node 라벨 (노드 에이전트 파드를 고를 때 쓴다. 없으면 null)
  */
 export async function getAlertClusterScope(
   alertId: number,
-): Promise<{ cluster: string | null; ownerId: string | null } | null> {
+): Promise<{
+  cluster: string | null;
+  ownerId: string | null;
+  node: string | null;
+} | null> {
   await initDb();
 
   const result = await getPool().query<{
@@ -129,21 +134,25 @@ export async function getAlertClusterScope(
   }
 
   const row = result.rows[0];
-  let cluster: string | null = null;
+  let labels: Record<string, unknown> = {};
   try {
-    const labels: unknown = row.labels ? JSON.parse(row.labels) : null;
-    const value =
-      labels && typeof labels === "object"
-        ? (labels as Record<string, unknown>).cluster
-        : null;
-    if (typeof value === "string" && value.trim()) {
-      cluster = value.trim();
+    const parsed: unknown = row.labels ? JSON.parse(row.labels) : null;
+    if (parsed && typeof parsed === "object") {
+      labels = parsed as Record<string, unknown>;
     }
   } catch {
-    cluster = null;
+    labels = {};
   }
+  const label = (key: string): string | null => {
+    const value = labels[key];
+    return typeof value === "string" && value.trim() ? value.trim() : null;
+  };
 
-  return { cluster, ownerId: row.owner_id ?? null };
+  return {
+    cluster: label("cluster"),
+    ownerId: row.owner_id ?? null,
+    node: label("node"),
+  };
 }
 
 /**

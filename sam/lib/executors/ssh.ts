@@ -1,6 +1,11 @@
 import { config } from "../config";
 import { logger } from "../logger";
 import { saveExecutionResult, saveRollbackResult } from "../db";
+import {
+  resolveNodeTarget,
+  runStepViaAgent,
+  type NodeTarget,
+} from "../node-agent";
 import { runSshCommand } from "../ssh-node";
 import type {
   ExecuteOutcome,
@@ -114,6 +119,28 @@ async function runStep(
   });
 }
 
+/** 경로에 맞춰 한 스텝을 실행한다. ssh 경로는 기존 runStep 그대로. */
+function runNodeStep(
+  target: NodeTarget,
+  step: Step,
+  targetHost: string,
+  phase: StepPhase,
+): Promise<StepExecutionResult> {
+  return target.via === "agent"
+    ? runStepViaAgent(step, target, targetHost, phase)
+    : runStep(step, targetHost, phase);
+}
+
+/** 결과 · 로그에 남길 실행 경로 정보 */
+function describeNodeTarget(target: NodeTarget) {
+  return target.via === "agent"
+    ? { execPath: "agent" as const, agentPod: target.pod, nodeName: target.nodeName }
+    : {
+        execPath: "ssh" as const,
+        ...(target.note ? { execPathNote: target.note } : {}),
+      };
+}
+
 export const sshExecutor: SolutionExecutor = {
   solutionType: "ssh",
 
@@ -123,15 +150,18 @@ export const sshExecutor: SolutionExecutor = {
       targetHost: request.targetHost,
       instance: request.instance,
     });
+    const nodeTarget = await resolveNodeTarget(request.alertId, targetHost);
+    const via = describeNodeTarget(nodeTarget);
 
     logger.info(
       {
         alertId: request.alertId,
         alertLogId: request.alertLogId,
         targetHost,
+        ...via,
         dryRun: config.dryRun,
       },
-      "SAM ssh execution started",
+      "SAM node execution started",
     );
 
     const precheckResults: StepExecutionResult[] = [];
@@ -141,7 +171,7 @@ export const sshExecutor: SolutionExecutor = {
     let overallStatus: OverallStatus = "SUCCESS";
 
     for (const step of request.plan.prechecks) {
-      const result = await runStep(step, targetHost, "precheck");
+      const result = await runNodeStep(nodeTarget, step, targetHost, "precheck");
       precheckResults.push(result);
       if (result.status !== "SUCCESS") {
         overallStatus = "PRECHECK_FAILED";
@@ -152,7 +182,7 @@ export const sshExecutor: SolutionExecutor = {
     let actionFailed = false;
     if (overallStatus === "SUCCESS") {
       for (const step of request.plan.actions) {
-        const result = await runStep(step, targetHost, "action");
+        const result = await runNodeStep(nodeTarget, step, targetHost, "action");
         actionResults.push(result);
         if (result.status !== "SUCCESS") {
           actionFailed = true;
@@ -167,7 +197,7 @@ export const sshExecutor: SolutionExecutor = {
       } else {
         let rollbackFailed = false;
         for (const step of request.plan.rollback) {
-          const result = await runStep(step, targetHost, "rollback");
+          const result = await runNodeStep(nodeTarget, step, targetHost, "rollback");
           rollbackResults.push(result);
           if (result.status === "FAILED") rollbackFailed = true;
         }
@@ -200,6 +230,7 @@ export const sshExecutor: SolutionExecutor = {
         approvedAt: request.approvedAt,
         instance: request.instance,
         targetHost,
+        ...via,
         dryRun: config.dryRun,
         startedAt,
         finishedAt: new Date().toISOString(),
@@ -216,22 +247,26 @@ export const sshExecutor: SolutionExecutor = {
       );
     }
 
+    const targetHost = context.targetHost;
+    const nodeTarget = await resolveNodeTarget(context.alertId, targetHost);
+
     logger.info(
       {
         alertId: context.alertId,
         alertLogId: context.alertLogId,
-        target: context.targetHost,
+        target: targetHost,
+        ...describeNodeTarget(nodeTarget),
         dryRun: config.dryRun,
         steps: context.rollback.length,
       },
-      "SAM ssh rollback started",
+      "SAM node rollback started",
     );
 
     const rollbackResults: StepExecutionResult[] = [];
     let rollbackFailed = false;
 
     for (const step of context.rollback) {
-      const result = await runStep(step, context.targetHost, "rollback");
+      const result = await runNodeStep(nodeTarget, step, targetHost, "rollback");
       rollbackResults.push(result);
       if (result.status === "FAILED") rollbackFailed = true;
     }
