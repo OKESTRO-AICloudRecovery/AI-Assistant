@@ -1,28 +1,64 @@
 import { config } from "../config";
 import { logger } from "../logger";
 import { saveExecutionResult, saveRollbackResult } from "../db";
-import { parseNodeName, runStepOnMaster } from "../runner";
+import {
+  resolveK8sTarget,
+  runStepViaApiserver,
+  type K8sTarget,
+} from "../k8s-target";
+import { parseNodeName, runStepOnMaster, type StepPhase } from "../runner";
 import type {
   ExecuteOutcome,
   OverallStatus,
   RollbackOutcome,
   RoutingRequest,
+  Step,
   StepExecutionResult,
 } from "../schema";
 import type { RollbackContext, SolutionExecutor } from "./types";
 
+/** 경로에 맞춰 한 스텝을 실행한다. ssh 경로는 기존 runStepOnMaster 그대로. */
+function runK8sStep(
+  target: K8sTarget,
+  step: Step,
+  phase: StepPhase,
+  node: string | null,
+): Promise<StepExecutionResult> {
+  return target.via === "apiserver"
+    ? runStepViaApiserver(step, target.conn, phase, node)
+    : runStepOnMaster(step, target.host, phase, node);
+}
+
+/** 결과 · 로그에 남길 실행 경로 정보 */
+function describeTarget(target: K8sTarget) {
+  return target.via === "apiserver"
+    ? {
+        target: target.conn.apiUrl,
+        execPath: "apiserver" as const,
+        cluster: target.conn.cluster,
+      }
+    : {
+        target: target.host,
+        execPath: "ssh" as const,
+        ...(target.note ? { execPathNote: target.note } : {}),
+      };
+}
+
 /**
  * k8s 타입 executor.
  *
- * "쿠버네티스 문제는 쿠버네티스 명령어로만 해결한다"는 전제에 따라,
- * AAM을 거치지 않고 k3s 마스터 노드에 SSH로 접속해 kubectl 명령을 직접 실행한다.
+ * "쿠버네티스 문제는 쿠버네티스 명령어로만 해결한다"는 전제에 따라 kubectl 명령을 실행한다.
+ *  - 기본(K8S_EXEC_MODE=ssh): k3s 마스터 노드에 SSH로 접속해 kubectl 실행
+ *  - K8S_EXEC_MODE=apiserver: 알람 클러스터에 조치용 토큰이 등록돼 있으면 SAM 안에서 kubectl 로
+ *    apiserver 를 직접 호출 (없으면 그 요청은 SSH 경로)
  */
 export const k3sExecutor: SolutionExecutor = {
   solutionType: "k8s",
 
   async execute(request: RoutingRequest): Promise<ExecuteOutcome> {
-    const master = config.k3s.masterHost;
     const startedAt = new Date().toISOString();
+    const target = await resolveK8sTarget(request.alertId);
+    const where = describeTarget(target);
 
     // instance에서 문제 노드 이름을 파싱한다. 명령의 {{NODE}} 치환에 사용.
     const node = parseNodeName(request.instance);
@@ -31,11 +67,11 @@ export const k3sExecutor: SolutionExecutor = {
       {
         alertId: request.alertId,
         alertLogId: request.alertLogId,
-        master,
+        ...where,
         node,
         dryRun: config.dryRun,
       },
-      "SAM k8s execution started (delegated to k3s master)",
+      "SAM k8s execution started",
     );
 
     const precheckResults: StepExecutionResult[] = [];
@@ -46,7 +82,7 @@ export const k3sExecutor: SolutionExecutor = {
 
     // prechecks
     for (const step of request.plan.prechecks) {
-      const result = await runStepOnMaster(step, master, "precheck", node);
+      const result = await runK8sStep(target, step, "precheck", node);
       precheckResults.push(result);
       if (result.status !== "SUCCESS") {
         overallStatus = "PRECHECK_FAILED";
@@ -58,7 +94,7 @@ export const k3sExecutor: SolutionExecutor = {
     let actionFailed = false;
     if (overallStatus === "SUCCESS") {
       for (const step of request.plan.actions) {
-        const result = await runStepOnMaster(step, master, "action", node);
+        const result = await runK8sStep(target, step, "action", node);
         actionResults.push(result);
         if (result.status !== "SUCCESS") {
           actionFailed = true;
@@ -76,7 +112,7 @@ export const k3sExecutor: SolutionExecutor = {
         // action 실패 시 모든 rollback 단계를 끝까지 실행한다.
         // SKIPPED는 실패로 보지 않고 FAILED만 실패로 집계한다.
         for (const step of request.plan.rollback) {
-          const result = await runStepOnMaster(step, master, "rollback", node);
+          const result = await runK8sStep(target, step, "rollback", node);
           rollbackResults.push(result);
           if (result.status === "FAILED") {
             rollbackFailed = true;
@@ -90,7 +126,7 @@ export const k3sExecutor: SolutionExecutor = {
 
     const outcome: ExecuteOutcome = {
       solutionType: "k8s",
-      target: master,
+      target: where.target,
       overallStatus,
       precheckResults,
       actionResults,
@@ -98,7 +134,7 @@ export const k3sExecutor: SolutionExecutor = {
     };
 
     // alert_logs.result 에 solutionType/targetHost/node 포함하여 저장
-    // (롤백 라우팅 복원 + 롤백 명령의 {{NODE}} 치환용)
+    // (롤백 라우팅 복원 + 롤백 명령의 {{NODE}} 치환용). execPath 는 어느 경로로 실행했는지 기록.
     await saveExecutionResult({
       alertId: request.alertId,
       alertLogId: request.alertLogId,
@@ -110,7 +146,8 @@ export const k3sExecutor: SolutionExecutor = {
         decision: request.decision,
         approvedBy: request.approvedBy,
         approvedAt: request.approvedAt,
-        targetHost: master,
+        targetHost: where.target,
+        ...where,
         node,
         dryRun: config.dryRun,
         startedAt,
@@ -122,17 +159,18 @@ export const k3sExecutor: SolutionExecutor = {
   },
 
   async rollback(context: RollbackContext): Promise<RollbackOutcome> {
-    const master = config.k3s.masterHost;
+    const target = await resolveK8sTarget(context.alertId);
+    const where = describeTarget(target);
 
     logger.info(
       {
         alertId: context.alertId,
         alertLogId: context.alertLogId,
-        master,
+        ...where,
         dryRun: config.dryRun,
         steps: context.rollback.length,
       },
-      "SAM k8s rollback started (delegated to k3s master)",
+      "SAM k8s rollback started",
     );
 
     const rollbackResults: StepExecutionResult[] = [];
@@ -142,12 +180,7 @@ export const k3sExecutor: SolutionExecutor = {
     // SKIPPED는 실패로 보지 않고 FAILED만 실패로 집계한다.
     // {{NODE}} 치환은 DB에서 복원한 node(context.node)를 사용한다.
     for (const step of context.rollback) {
-      const result = await runStepOnMaster(
-        step,
-        master,
-        "rollback",
-        context.node,
-      );
+      const result = await runK8sStep(target, step, "rollback", context.node);
       rollbackResults.push(result);
       if (result.status === "FAILED") {
         rollbackFailed = true;
@@ -156,7 +189,7 @@ export const k3sExecutor: SolutionExecutor = {
 
     const outcome: RollbackOutcome = {
       solutionType: "k8s",
-      target: master,
+      target: where.target,
       overallStatus: rollbackFailed ? "ROLLBACK_FAILED" : "ROLLBACK_SUCCEEDED",
       rollbackResults,
     };

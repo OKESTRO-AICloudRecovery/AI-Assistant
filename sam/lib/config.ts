@@ -67,6 +67,7 @@ function csv(name: string, defaultValue: string[]): string[] {
  * 구 SRM(라우팅 + k8s 실행) 과 구 AAM(ssh 실행)을 하나로 통합한 단일 서비스.
  *  - ssh 타입 → 문제 노드에 직접 SSH (아래 ssh 블록)
  *  - k8s 타입 → k3s 마스터로 SSH + kubectl (아래 k3s 블록)
+ *    K8S_EXEC_MODE=apiserver 면 조치용 토큰으로 SAM 안에서 kubectl (아래 k8sExec 블록)
  */
 export const config = {
   port: optionalNumber("PORT", 9100),
@@ -128,6 +129,37 @@ export const config = {
 
     connectTimeoutMs: optionalNumber("K3S_SSH_TIMEOUT_MS", 15000),
     commandTimeoutMs: optionalNumber("K3S_SSH_COMMAND_TIMEOUT_MS", 60000),
+  },
+
+  /**
+   * k8s 타입 실행 경로 (design/EXECUTION-PATH 2단계).
+   *  - "ssh"(기본): 지금처럼 위 k3s 블록의 마스터로 SSH + kubectl. 아래 나머지 설정은 쓰이지 않는다.
+   *  - "apiserver": 알람의 cluster 라벨로 WMS 클러스터 접속정보를 찾아, 조치용 토큰(sam-actor)으로
+   *    SAM 안에서 kubectl 을 실행한다(apiserver 직접 호출). 조치용 토큰이 없거나 접속정보를 못 찾으면
+   *    그 요청은 ssh 경로로 실행하고 이유를 결과(execPathNote)에 남긴다.
+   * 이미지만 바꿔서는 동작이 바뀌지 않도록 기본값을 ssh 로 둔다.
+   */
+  k8sExec: {
+    mode: (optional("K8S_EXEC_MODE", "ssh").trim().toLowerCase() === "apiserver"
+      ? "apiserver"
+      : "ssh") as "ssh" | "apiserver",
+
+    /** 명령 하나의 실행 시간 상한. 기본 120초 (실험 F1-2: sleep 60 이 60초 예산을 다 써 거짓 실패) */
+    commandTimeoutMs: optionalNumber("K8S_COMMAND_TIMEOUT_MS", 120000),
+
+    /** stdout · stderr 각각의 저장 상한(바이트). 넘으면 잘라내고 잘라냈다고 표시한다. */
+    maxOutputBytes: optionalNumber("K8S_MAX_OUTPUT_BYTES", 256 * 1024),
+
+    /**
+     * DRY_RUN 중 변경 명령(kubectl patch · scale · delete · rollout restart 등)을 건너뛰는 대신
+     * --dry-run=server 를 붙여 실행해 apiserver 검증(권한 · 정책 · 대상 존재)까지 받는다. apiserver 경로 전용.
+     */
+    serverDryRun: optionalBoolean("K8S_SERVER_DRY_RUN", false),
+
+    /** WMS 접속정보 복호화 키. WMS 와 같은 값이어야 한다 (없으면 AUTH_SECRET). */
+    get secretKey(): string {
+      return getEnv("CLUSTER_SECRET_KEY") ?? getEnv("AUTH_SECRET") ?? "";
+    },
   },
 
   command: {

@@ -1,4 +1,5 @@
 import { config } from "./config";
+import { ensureSudoKubectl } from "./k8s-access";
 import { logger } from "./logger";
 import { runSshCommand } from "./ssh";
 import type { Step, StepExecutionResult } from "./schema";
@@ -25,7 +26,7 @@ function isDangerousCommand(command: string): boolean {
   );
 }
 
-function isAllowedCommand(command: string): boolean {
+export function isAllowedCommand(command: string): boolean {
   const normalized = command.trim();
 
   if (normalized.length === 0) {
@@ -119,9 +120,11 @@ export async function runStepOnMaster(
   }
 
   // kubectl 권한 회피용 접두(K3S_COMMAND_PREFIX)가 있으면 실행 명령 앞에 붙인다.
-  // 결과/DB에는 (치환된) 명령을 기록하고, 실행만 접두를 적용한다.
+  // sudo 없는 kubectl 은 sudo kubectl 로 실행한다(해결책 작성 규칙에서 sudo 를 뺀 뒤에도 SSH 경로 유지).
+  // 결과/DB에는 (치환된) 명령을 기록하고, 실행만 접두 · sudo 를 적용한다.
   const prefix = config.k3s.commandPrefix;
-  const execCommand = prefix ? `${prefix} ${command}` : command;
+  const masterCommand = ensureSudoKubectl(command);
+  const execCommand = prefix ? `${prefix} ${masterCommand}` : masterCommand;
 
   const sshResult = await runSshCommand({
     host: masterHost,
