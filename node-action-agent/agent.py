@@ -378,6 +378,45 @@ def handle_run(body: dict) -> dict:
 
 class _Handler(BaseHTTPRequestHandler):
     server_version = "node-action-agent/1.0"
+    # 요청을 보내다 멈춘 연결이 처리 스레드를 붙잡지 않게 (명령 실행 중에는 소켓을 쓰지 않으므로 영향 없음)
+    timeout = 30
+
+    def _read_body(self) -> bytes:
+        """Content-Length 또는 chunked 본문을 MAX_BODY_BYTES 까지 읽는다.
+        kubectl create --raw … -f - 는 길이를 모르는 stdin 을 보내므로 Content-Length 없이 chunked 로 온다
+        (apiserver pods/proxy 를 거쳐도 그대로)."""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            data = bytearray()
+            while True:
+                line = self.rfile.readline(1024)
+                if not line:
+                    raise RequestError(400, "본문을 끝까지 받지 못했습니다")
+                try:
+                    size = int(line.split(b";", 1)[0].strip(), 16)
+                except ValueError:
+                    raise RequestError(400, "chunked 본문 형식이 올바르지 않습니다")
+                if size == 0:
+                    while self.rfile.readline(1024) not in (b"\r\n", b"\n", b""):
+                        pass  # trailer 는 쓰지 않는다
+                    break
+                if size < 0 or len(data) + size > MAX_BODY_BYTES:
+                    raise RequestError(400, f"본문이 너무 큽니다 (최대 {MAX_BODY_BYTES}바이트)")
+                chunk = self.rfile.read(size)
+                if len(chunk) != size:
+                    raise RequestError(400, "본문을 끝까지 받지 못했습니다")
+                data += chunk
+                self.rfile.readline(1024)  # 조각 끝의 CRLF
+            if not data:
+                raise RequestError(400, "본문이 비어 있습니다")
+            return bytes(data)
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length <= 0 or length > MAX_BODY_BYTES:
+            raise RequestError(400, f"본문 크기가 올바르지 않습니다 (1~{MAX_BODY_BYTES}바이트)")
+        return self.rfile.read(length)
 
     def _write(self, status: int, obj: dict) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode()
@@ -402,11 +441,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._write(404, {"error": "not found"})
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY_BYTES:
-                raise RequestError(400, f"본문 크기가 올바르지 않습니다 (1~{MAX_BODY_BYTES}바이트)")
+            raw = self._read_body()
             try:
-                body = json.loads(self.rfile.read(length))
+                body = json.loads(raw)
             except ValueError:
                 raise RequestError(400, "JSON 을 읽지 못했습니다")
             self._write(200, handle_run(body))
