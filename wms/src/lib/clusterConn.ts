@@ -2,10 +2,12 @@
 //
 // 스키마 변경 없이 기존 Node.metadata 자유 JSON 필드를 재사용한다. 모양:
 //   {
-//     "conn": { "apiUrl": "...", "ca": "...", "insecure": false, "tokenEnc": "v1:..." },
+//     "conn": { "apiUrl": "...", "ca": "...", "insecure": false, "tokenEnc": "v1:...", "actionTokenEnc": "v1:..." },
 //     "lastSyncAt": "2026-06-09T..."
 //   }
-// 토큰은 평문으로 절대 저장하지 않고 crypto.encryptSecret 으로 암호화한 tokenEnc 만 둔다.
+// 토큰은 평문으로 절대 저장하지 않고 crypto.encryptSecret 으로 암호화한 tokenEnc / actionTokenEnc 만 둔다.
+//   - tokenEnc       : 조회 토큰 (읽기 전용 SA) — MCP 서버 조회, WMS 자동 불러오기·동기화
+//   - actionTokenEnc : 조치 토큰 (sam-actor SA, infra/rbac/sam-actor-rbac.yaml) — SAM 이 승인된 해결책을 실행할 때만 쓴다
 //
 // auto-import / 재동기화로 만들어진 host/deployment Node 는 metadata 에 {"source":"cluster-sync"} 를 달아
 // 재동기화가 "사라진 노드"를 정리할 때 수동 등록 노드를 건드리지 않도록 구분한다.
@@ -20,6 +22,8 @@ export type StoredConn = {
   ca?: string;
   insecure?: boolean;
   tokenEnc?: string;
+  // 조치 전용 토큰 암호문 (선택). 없으면 SAM 은 이 대상의 쿠버네티스·노드 해결책을 실행하지 않는다.
+  actionTokenEnc?: string;
   // 고객사별 관측 backend 접속정보 (선택). MCP 서버가 cluster 인자로 이 노드를 찾아
   // 복호화해서 해당 고객사의 Prometheus/Loki 에 접근한다. 비밀번호는 passwordEnc 로만 저장.
   prometheus?: { url: string; username?: string; passwordEnc?: string };
@@ -31,7 +35,13 @@ export type StoredConn = {
 //   - backend 가 null → 그 backend 제거
 //   - 시크릿(token/password)은 새 평문이 있을 때만 교체, 비어 있으면 기존 암호문 유지
 export type ConnPatch = {
-  k8s?: { apiUrl?: string; token?: string; ca?: string; insecure?: boolean } | null;
+  k8s?: {
+    apiUrl?: string;
+    token?: string;
+    actionToken?: string;
+    ca?: string;
+    insecure?: boolean;
+  } | null;
   prometheus?: { url?: string; username?: string; password?: string } | null;
   loki?: { url?: string; orgId?: string; username?: string; password?: string } | null;
 };
@@ -82,12 +92,14 @@ export function mergeStoredConn(
     delete next.ca;
     delete next.insecure;
     delete next.tokenEnc;
+    delete next.actionTokenEnc;
   } else if (patch.k8s) {
     const k = patch.k8s;
     if (k.apiUrl !== undefined) next.apiUrl = k.apiUrl.trim() || undefined;
     if (k.ca !== undefined) next.ca = k.ca.trim() || undefined;
     if (k.insecure !== undefined) next.insecure = !!k.insecure;
     if (k.token) next.tokenEnc = encryptSecret(k.token); // 새 토큰 있을 때만 교체
+    if (k.actionToken) next.actionTokenEnc = encryptSecret(k.actionToken); // 조치 토큰도 같은 규칙
   }
 
   // ── Prometheus ──
@@ -153,7 +165,13 @@ export function withStoredConn(
 
 // 화면 프리필용 안전 요약 — 시크릿(token/password)은 절대 노출하지 않고 보유 여부만 알린다.
 export type ConnInfo = {
-  k8s: { apiUrl: string; insecure: boolean; hasCa: boolean; hasToken: boolean } | null;
+  k8s: {
+    apiUrl: string;
+    insecure: boolean;
+    hasCa: boolean;
+    hasToken: boolean;
+    hasActionToken: boolean;
+  } | null;
   prometheus: { url: string; username?: string; hasPassword: boolean } | null;
   loki: { url: string; orgId?: string; username?: string; hasPassword: boolean } | null;
 };
@@ -163,7 +181,13 @@ export function readConnInfo(raw: string | null | undefined): ConnInfo {
   return {
     k8s:
       c?.apiUrl && c?.tokenEnc
-        ? { apiUrl: c.apiUrl, insecure: !!c.insecure, hasCa: !!c.ca, hasToken: true }
+        ? {
+            apiUrl: c.apiUrl,
+            insecure: !!c.insecure,
+            hasCa: !!c.ca,
+            hasToken: true,
+            hasActionToken: !!c.actionTokenEnc,
+          }
         : null,
     prometheus: c?.prometheus?.url
       ? { url: c.prometheus.url, username: c.prometheus.username, hasPassword: !!c.prometheus.passwordEnc }
@@ -211,6 +235,7 @@ export function toConnPatch(b: Record<string, unknown>): ConnPatch {
     patch.k8s = {
       apiUrl: t(k.apiUrl) || undefined,
       token: t(k.token) || undefined,
+      actionToken: t(k.actionToken) || undefined,
       ca: t(k.ca) || undefined,
       insecure: k.insecure === true,
     };

@@ -22,6 +22,7 @@ type BackendState = {
   k8sOn: boolean;
   apiUrl: string;
   token: string;
+  actionToken: string;
   ca: string;
   insecure: boolean;
   promOn: boolean;
@@ -40,6 +41,7 @@ function initState(info?: ConnInfo): BackendState {
     k8sOn: !!info?.k8s,
     apiUrl: info?.k8s?.apiUrl ?? "",
     token: "",
+    actionToken: "",
     ca: "",
     insecure: info?.k8s?.insecure ?? false,
     promOn: !!info?.prometheus,
@@ -64,9 +66,11 @@ export default function ClusterConnForm({ mode, clusterId, name, initial, onClos
 
   const set = (patch: Partial<BackendState>) => setS((prev) => ({ ...prev, ...patch }));
 
-  // K8s Bearer 토큰 필수 여부: 신규 등록이거나, 편집이라도 저장된 토큰이 없으면 필수.
+  // K8s 조회 토큰 필수 여부: 신규 등록이거나, 편집이라도 저장된 토큰이 없으면 필수.
   // (편집 + 기존 토큰 보유 시에만 선택 — 비워두면 기존 토큰 유지)
   const tokenRequired = !(mode === "edit" && !!initial?.k8s?.hasToken);
+  // 조치 토큰은 항상 선택. 편집 + 기존 조치 토큰 보유 시 비워두면 유지.
+  const hasActionToken = mode === "edit" && !!initial?.k8s?.hasActionToken;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -84,7 +88,7 @@ export default function ClusterConnForm({ mode, clusterId, name, initial, onClos
       if (!s.apiUrl.trim()) return setError("Kubernetes: API URL 은 필수입니다.");
       // 토큰은 신규 등록이거나, 편집이라도 저장된 토큰이 없으면 필수. (편집+기존토큰 있으면 비워두면 유지)
       if (tokenRequired && !s.token.trim())
-        return setError("Kubernetes: Bearer 토큰은 필수입니다. (저장된 토큰이 없으므로 입력하세요)");
+        return setError("Kubernetes: 조회 토큰은 필수입니다. (저장된 토큰이 없으므로 입력하세요)");
     }
     if (s.promOn && !s.promUrl.trim()) return setError("Prometheus: URL 은 필수입니다.");
     if (s.lokiOn && !s.lokiUrl.trim()) return setError("Loki: URL 은 필수입니다.");
@@ -95,7 +99,7 @@ export default function ClusterConnForm({ mode, clusterId, name, initial, onClos
     const off = mode === "edit" ? null : undefined;
     const payload: Record<string, unknown> = {
       k8s: s.k8sOn
-        ? { apiUrl: s.apiUrl, token: s.token, ca: s.ca, insecure: s.insecure }
+        ? { apiUrl: s.apiUrl, token: s.token, actionToken: s.actionToken, ca: s.ca, insecure: s.insecure }
         : off,
       prometheus: s.promOn
         ? { url: s.promUrl, username: s.promUser, password: s.promPass }
@@ -187,11 +191,25 @@ export default function ClusterConnForm({ mode, clusterId, name, initial, onClos
                 <input value={s.apiUrl} onChange={(e) => set({ apiUrl: e.target.value })} placeholder="https://10.0.2.10:6443" disabled={!s.k8sOn} />
               </Field>
               <Field
-                label="Bearer 토큰"
-                hint={mode === "edit" && initial?.k8s?.hasToken ? "비워두면 기존 토큰 유지. 교체하려면 새 토큰 입력." : "읽기 전용 SA 토큰."}
+                label="조회 토큰"
+                hint={mode === "edit" && initial?.k8s?.hasToken ? "비워두면 기존 토큰 유지. 교체하려면 새 토큰 입력." : "읽기 전용 SA 토큰 (MCP 조회·자동 불러오기용)."}
                 required={tokenRequired}
               >
                 <input type="password" value={s.token} onChange={(e) => set({ token: e.target.value })} placeholder={mode === "edit" && initial?.k8s?.hasToken ? "(기존 유지)" : "eyJhbGciOi..."} disabled={!s.k8sOn} autoComplete="new-password" />
+              </Field>
+              <Field
+                label="조치용 토큰"
+                hint={
+                  hasActionToken ? (
+                    "비워두면 기존 토큰 유지. 교체하려면 새 토큰 입력."
+                  ) : (
+                    <>
+                      SAM 이 승인된 해결책을 실행할 때 쓰는 <code>sam-actor</code> SA 토큰. 조회 토큰과 별개이며 선택입니다.
+                    </>
+                  )
+                }
+              >
+                <input type="password" value={s.actionToken} onChange={(e) => set({ actionToken: e.target.value })} placeholder={hasActionToken ? "(기존 유지)" : "(선택) eyJhbGciOi..."} disabled={!s.k8sOn} autoComplete="new-password" />
               </Field>
               <Field label="CA 인증서" hint="PEM 또는 base64. 비우고 아래 'TLS 검증 건너뛰기' 를 켜도 됩니다." full>
                 <textarea rows={3} value={s.ca} onChange={(e) => set({ ca: e.target.value })} disabled={!s.k8sOn || s.insecure} placeholder="LS0tLS1CRUdJTi... 또는 -----BEGIN CERTIFICATE-----" />
