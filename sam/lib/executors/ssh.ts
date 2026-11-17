@@ -27,7 +27,10 @@ function extractHostFromInstance(instance?: string): string {
   return host.trim();
 }
 
-function resolveTargetHost(p: { targetHost?: string; instance?: string }): string {
+function resolveTargetHost(p: {
+  targetHost?: string | null;
+  instance?: string | null;
+}): string {
   if (p.targetHost) return p.targetHost.trim();
   if (p.instance) return extractHostFromInstance(p.instance);
   throw new Error("Unable to resolve target host: instance/targetHost missing");

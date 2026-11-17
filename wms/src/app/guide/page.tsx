@@ -147,7 +147,7 @@ kubectl -n monitoring get pods -l app=node-diag-agent -o wide`;
           </li>
           <li>
             <code>annotations.summary</code>/<code>description</code> — ReAct 초기 프롬프트이자 WMS
-            요약의 기반입니다. <strong>구체적일수록 Claude 의 조사·진단 품질이 올라갑니다.</strong>
+            요약의 기반입니다. <strong>구체적일수록 AI 의 조사·진단 품질이 올라갑니다.</strong>
           </li>
           <li>
             <code>alertname</code>·<code>instance</code> — 알람 식별·표시의 기본 키이므로 항상
