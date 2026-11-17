@@ -25,10 +25,12 @@ SAM 이 승인된 노드 해결책(solution_type = node)을 실행하도록 각 
   GET  /healthz  → 200 {"ok": true, "node", "runAs"}
                    503 {"ok": false, "reason"} — RUN_AS_USER 계정이나 runuser 가 이 노드에 없음(60초마다 다시 확인).
                    readinessProbe 가 이걸 보므로 그 노드 파드는 Ready 에서 빠지고, SAM 은 그 노드를 SSH 로 실행한다
-  POST /v1/run   {"token", "command", "phase"?, "timeoutSec"?}
+  POST /v1/run   {"token", "command", "phase"?, "timeoutSec"?, "stepId"?, "approval"?}
+                 (stepId · approval: 승인 토큰 확인용 — APPROVAL_MODE 가 log · enforce 일 때 본다)
                  → 200 {"status", "stdout", "stderr", "exitCode", "durationSeconds", "node"}
                    (명령이 실패해도 200 — 결과의 status/exitCode 로 구분. SAM 의 단계 결과와 같은 형식)
-                 → 400 잘못된 요청 · 401 토큰 없음/무효 · 403 허용되지 않은 주체 · 429 동시 실행 초과
+                 → 400 잘못된 요청 · 401 토큰 없음/무효 · 403 허용되지 않은 주체 또는 승인되지 않은 실행(enforce)
+                   · 429 동시 실행 초과
                    · 503 토큰을 확인할 수 없음(apiserver 연결 실패) 또는 실행 계정 준비 안 됨(healthz 와 같은 이유)
 
 환경변수:
@@ -43,6 +45,11 @@ SAM 이 승인된 노드 해결책(solution_type = node)을 실행하도록 각 
   MAX_CONCURRENT       동시 실행 상한 (기본 2)
   APISERVER_URL        (선택) 토큰 확인에 쓸 apiserver. 기본은 in-cluster 주소
   APISERVER_CA         (선택) apiserver CA 파일. 기본은 ServiceAccount 의 ca.crt
+  APPROVAL_MODE        승인 토큰 확인 off(기본) · log(결과만 기록) · enforce(실패면 403)
+  WMS_APPROVAL_PUBLIC_KEY  WMS 서명 공개키 — Ed25519 공개키 PEM 을 base64 한 줄로 (cryptography 로 검증)
+
+승인 토큰(5단계): WMS 가 승인 · 롤백 때 서명한 토큰에 실행할 단계의 [stepId, command] 가 그대로 있어야 한다.
+SAM 을 거치지 않고 sam-actor 토큰만으로 임의 명령을 보내는 경우를 막는다. 만료 10분(시계 차이 60초 허용).
 """
 
 import hashlib
@@ -84,7 +91,14 @@ DEFAULT_TIMEOUT = max(1, min(_int_env("DEFAULT_TIMEOUT", 120), MAX_TIMEOUT))
 MAX_OUTPUT_BYTES = _int_env("MAX_OUTPUT_BYTES", 256 * 1024)
 MAX_COMMAND_LENGTH = _int_env("MAX_COMMAND_LENGTH", 4000)
 MAX_CONCURRENT = _int_env("MAX_CONCURRENT", 2)
-MAX_BODY_BYTES = 64 * 1024
+# 승인 토큰에 해결책 단계 목록이 실리므로 넉넉히 둔다
+MAX_BODY_BYTES = 512 * 1024
+# 승인 토큰 확인 (5단계): off(기본) · log(결과만 기록) · enforce(실패면 거절). 알 수 없는 값은 log
+_mode = os.environ.get("APPROVAL_MODE", "off").strip().lower()
+APPROVAL_MODE = _mode if _mode in ("off", "log", "enforce") else "log"
+APPROVAL_PUBLIC_KEY_RAW = os.environ.get("WMS_APPROVAL_PUBLIC_KEY", "").strip()
+APPROVAL_CLOCK_SKEW = 60
+PHASE_KEYS = {"precheck": "prechecks", "action": "actions", "rollback": "rollback"}
 AUTH_CACHE_SECONDS = 60
 HOST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 PHASES = {"precheck", "action", "rollback"}
@@ -179,6 +193,85 @@ def authorize(token) -> str:
             del _auth_cache[stale]
         _auth_cache[key] = (now + AUTH_CACHE_SECONDS, username)
     return username
+
+
+# ──────────────────────────────────────────────
+# 승인 토큰 — WMS 가 Ed25519 로 서명한 "v1.<payload>.<signature>" (wms/src/lib/approval.ts)
+# 실행하려는 단계의 [stepId, command] 가 payload.steps 의 그 단계 목록에 그대로 있어야 한다.
+# ──────────────────────────────────────────────
+
+_approval_key = {"raw": None, "key": None, "error": ""}
+
+
+def _b64url_decode(text: str) -> bytes:
+    import base64
+
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _approval_public_key():
+    raw = APPROVAL_PUBLIC_KEY_RAW
+    if _approval_key["raw"] == raw:
+        return _approval_key["key"], _approval_key["error"]
+    key, error = None, ""
+    if not raw:
+        error = "WMS_APPROVAL_PUBLIC_KEY 가 없습니다"
+    else:
+        try:
+            import base64
+
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+            from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+            pem = raw.encode() if "-----BEGIN" in raw else base64.b64decode(raw)
+            loaded = load_pem_public_key(pem)
+            if isinstance(loaded, Ed25519PublicKey):
+                key = loaded
+            else:
+                error = "WMS_APPROVAL_PUBLIC_KEY 가 Ed25519 공개키가 아닙니다"
+        except Exception as exc:  # noqa: BLE001 — 키를 못 읽으면 확인 실패로 처리
+            error = f"WMS_APPROVAL_PUBLIC_KEY 를 읽지 못했습니다: {exc}"
+    _approval_key.update(raw=raw, key=key, error=error)
+    return key, error
+
+
+def check_approval(token, phase: str, step_id, command: str, now: float = None) -> tuple:
+    """(통과, 이유). 서명 · 만료 · 이 단계가 승인 목록에 있는지 본다."""
+    if not isinstance(token, str) or not token:
+        return False, "승인 토큰 없음"
+    if not isinstance(step_id, str):
+        return False, "stepId 없음"
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != "v1":
+        return False, "승인 토큰 형식이 다름"
+    key, error = _approval_public_key()
+    if key is None:
+        return False, error
+    from cryptography.exceptions import InvalidSignature
+
+    try:
+        key.verify(_b64url_decode(parts[2]), f"{parts[0]}.{parts[1]}".encode())
+    except (InvalidSignature, ValueError):
+        return False, "서명이 맞지 않음"
+    try:
+        payload = json.loads(_b64url_decode(parts[1]))
+    except ValueError:
+        return False, "승인 토큰 내용을 읽지 못함"
+    if not isinstance(payload, dict):
+        return False, "승인 토큰 내용 형식이 다름"
+    now = time.time() if now is None else now
+    exp, iat = payload.get("exp"), payload.get("iat")
+    if not isinstance(exp, (int, float)) or exp + APPROVAL_CLOCK_SKEW < now:
+        return False, "승인 토큰 만료"
+    if isinstance(iat, (int, float)) and iat - APPROVAL_CLOCK_SKEW > now:
+        return False, "승인 토큰 발급 시각이 미래"
+    steps = (payload.get("steps") or {}).get(PHASE_KEYS.get(phase, ""), [])
+    approved = any(
+        isinstance(s, list) and len(s) == 2 and s[0] == step_id and s[1] == command for s in steps
+    )
+    if not approved:
+        return False, f"승인되지 않은 단계: {phase}/{step_id}"
+    return True, ""
 
 
 # ──────────────────────────────────────────────
@@ -359,6 +452,17 @@ def handle_run(body: dict) -> dict:
     if not ready:
         raise RequestError(503, reason)
 
+    if APPROVAL_MODE != "off":
+        step_id = body.get("stepId")
+        approved, why = check_approval(body.get("approval"), phase, step_id, command)
+        if approved:
+            log("approval_ok", phase=phase, stepId=step_id)
+        elif APPROVAL_MODE == "enforce":
+            log("approval_rejected", phase=phase, stepId=step_id, reason=why)
+            raise RequestError(403, f"승인되지 않은 실행입니다: {why}")
+        else:
+            log("approval_check_failed", phase=phase, stepId=step_id, reason=why, mode="log")
+
     if not _slots.acquire(blocking=False):
         raise RequestError(429, f"동시에 실행할 수 있는 명령은 {MAX_CONCURRENT}개입니다")
     try:
@@ -465,7 +569,12 @@ def main() -> None:
         runAs=RUN_AS_USER or "root",
         allowed=sorted(ALLOWED_USERNAMES),
         maxConcurrent=MAX_CONCURRENT,
+        approvalMode=APPROVAL_MODE,
     )
+    if APPROVAL_MODE != "off":
+        _, key_error = _approval_public_key()
+        if key_error:
+            log("approval_key_error", reason=key_error, mode=APPROVAL_MODE)
     check_ready(force=True)
     server = ThreadingHTTPServer(("0.0.0.0", AGENT_PORT), _Handler)
     server.daemon_threads = True
