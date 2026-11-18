@@ -1,8 +1,8 @@
 import { config } from "./config";
 import { logger } from "./logger";
 import { getAlertStatus, getRouteInfo } from "./db";
-import { sshExecutor } from "./executors/ssh";
 import { k3sExecutor } from "./executors/k3s";
+import { nodeExecutor } from "./executors/node";
 import type { RollbackContext, SolutionExecutor } from "./executors/types";
 import type {
   ExecuteOutcome,
@@ -17,7 +17,7 @@ import type {
  * 새 타입(예: vm, db ...) 추가 시 여기에 executor 한 줄만 등록하면 된다.
  */
 const executors: Record<SolutionType, SolutionExecutor> = {
-  ssh: sshExecutor,
+  node: nodeExecutor,
   k8s: k3sExecutor,
 };
 

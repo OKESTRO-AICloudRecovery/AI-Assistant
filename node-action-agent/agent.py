@@ -18,13 +18,13 @@ SAM 이 승인된 노드 해결책(solution_type = node)을 실행하도록 각 
 실행:
   nsenter 로 호스트(PID 1)의 mount · uts · ipc · net · pid 네임스페이스에 들어가 명령을 실행한다.
   RUN_AS_USER 가 있으면 그 계정의 로그인 셸로(runuser -l), 없으면 root 의 sh 로 실행한다.
-  SSH 실행기와 같은 계정(예: sm)으로 두면 해결책 작성 규칙(sudo 는 필요할 때만)이 그대로 맞는다.
+  예전 SSH 실행기와 같은 계정(예: sm)으로 두면 해결책 작성 규칙(sudo 는 필요할 때만)이 그대로 맞는다.
   시간 상한을 넘으면 프로세스 그룹째 종료하고 exitCode 124, 출력은 stdout · stderr 각각 상한까지만.
 
 엔드포인트:
   GET  /healthz  → 200 {"ok": true, "node", "runAs"}
                    503 {"ok": false, "reason"} — RUN_AS_USER 계정이나 runuser 가 이 노드에 없음(60초마다 다시 확인).
-                   readinessProbe 가 이걸 보므로 그 노드 파드는 Ready 에서 빠지고, SAM 은 그 노드를 SSH 로 실행한다
+                   readinessProbe 가 이걸 보므로 그 노드 파드는 Ready 에서 빠지고, SAM 은 그 노드의 해결책을 실행하지 않는다
   POST /v1/run   {"token", "command", "phase"?, "timeoutSec"?, "stepId"?, "approval"?}
                  (stepId · approval: 승인 토큰 확인용 — APPROVAL_MODE 가 log · enforce 일 때 본다)
                  → 200 {"status", "stdout", "stderr", "exitCode", "durationSeconds", "node"}
@@ -293,7 +293,7 @@ def build_argv(command: str) -> list:
 
 # ──────────────────────────────────────────────
 # 실행 계정 확인 — 노드에 RUN_AS_USER 가 없으면 healthz 를 실패시켜 파드를 Ready 에서 뺀다
-# (SAM 은 Ready 인 에이전트만 고르므로, 그 노드의 요청은 이유를 남기고 SSH 로 실행된다)
+# (SAM 은 Ready 인 에이전트만 고르므로, 그 노드의 요청은 실행하지 않고 이유를 남긴다)
 # ──────────────────────────────────────────────
 
 USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}\$?$")

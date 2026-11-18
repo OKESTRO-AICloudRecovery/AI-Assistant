@@ -14,7 +14,7 @@ export type LocalCommandResult = {
 /**
  * SAM 이 root 로 돌 때는 명령을 nobody 로 낮춰 실행한다.
  * 해결책 명령(kubectl 과 grep · sleep 같은 보조 명령)이 SAM 프로세스 환경변수(/proc/1/environ —
- * DB 접속정보 · 복호화 키)나 마운트된 SSH 키를 읽지 못하게 하기 위함이다.
+ * DB 접속정보 · 복호화 키)나 root 만 읽을 수 있는 파일을 읽지 못하게 하기 위함이다.
  */
 const NOBODY = 65534;
 

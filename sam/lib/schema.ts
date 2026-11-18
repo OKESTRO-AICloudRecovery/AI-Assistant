@@ -4,15 +4,20 @@ import { z } from "zod";
  * 해결책 타입 레지스트리.
  *
  * 새 타입 추가 시: 이 배열에 값을 추가하고 lib/router.ts 의 executor 레지스트리에
- * 해당 executor를 등록하면 된다. (현재: ssh, k8s)
+ * 해당 executor를 등록하면 된다. (현재: node, k8s)
  *
- * "node" 는 "ssh" 의 새 이름이다 (design/EXECUTION-PATH 3단계 — n8n 은 node 로 보낸다).
- * 실행기를 바꾸는 단계까지 내부 이름은 ssh 로 두고, 들어오는 node 를 ssh 로 받는다.
- * (n8n 변경 전에 만들어진 해결책은 승인 때 ssh 로 들어오므로 ssh 도 계속 받는다)
+ * "ssh" 는 "node" 의 예전 이름이다 (design/EXECUTION-PATH). 예전에 만들어진 해결책 · 실행 기록은 ssh 로 오므로
+ * 들어오는 ssh 를 node 로 받는다.
  */
-export const SOLUTION_TYPES = ["ssh", "k8s"] as const;
+export const SOLUTION_TYPES = ["node", "k8s"] as const;
+
+/** 예전 이름(ssh)을 지금 이름(node)으로 바꾼다. 그 밖의 값은 그대로. */
+export function normalizeSolutionType(value: unknown): unknown {
+  return value === "ssh" ? "node" : value;
+}
+
 export const SolutionTypeSchema = z.preprocess(
-  (value) => (value === "node" ? "ssh" : value),
+  normalizeSolutionType,
   z.enum(SOLUTION_TYPES),
 );
 export type SolutionType = (typeof SOLUTION_TYPES)[number];
@@ -31,8 +36,7 @@ export const PlanSchema = z.object({
 });
 
 /**
- * n8n → SRM /api/routing 요청.
- * AAM의 ExecuteRequest와 동일한 형태에 type(필수)이 추가된 것.
+ * n8n → SAM /api/routing 요청.
  */
 export const RoutingRequestSchema = z
   .object({
@@ -58,18 +62,18 @@ export const RoutingRequestSchema = z
   })
   .refine(
     (value) =>
-      value.solutionType !== "ssh" ||
+      value.solutionType !== "node" ||
       Boolean(value.instance || value.targetHost),
     {
-      message: "node(ssh) 타입은 instance 또는 targetHost가 필요합니다.",
+      message: "node 타입은 instance 또는 targetHost가 필요합니다.",
       path: ["instance"],
     },
   );
 
 /**
- * WMS → SRM /api/rollback 요청.
+ * WMS → SAM /api/rollback 요청.
  * WMS는 host/type 정보를 모르므로 alertId/alertLogId/rollback 만 보낸다.
- * SRM이 DB(alert_logs.result)에서 원래 실행한 executor(type/target)를 복원한다.
+ * SAM 이 DB(alert_logs.result)에서 원래 실행한 executor(type/target)를 복원한다.
  */
 export const RollbackRequestSchema = z.object({
   alertId: z.coerce.number().int().positive(),

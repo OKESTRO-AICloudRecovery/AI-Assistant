@@ -3,7 +3,7 @@
 //
 // 사용처:
 //  - UI: PlanHistory 가 "rollback 명령 없음" 비활성 버튼을 띄울지 결정
-//  - API: SRM 으로 보낼 때 의미 없는 step 은 제거하고 보낸다
+//  - API: SAM 으로 보낼 때 의미 없는 step 은 제거하고 보낸다
 //
 // 단일 step 의 의미 없음 기준:
 //   1) command 가 no-op (null/빈문자열/true/exit 0/콜론/주석 등)

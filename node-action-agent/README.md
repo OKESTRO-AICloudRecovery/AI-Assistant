@@ -14,9 +14,9 @@ SAM ─(kubectl, 조치용 토큰)→ 클러스터 apiserver pods/proxy ─→ n
   - 명령이 실패해도 HTTP 200 — `status` · `exitCode` 로 구분 (SAM 단계 결과와 같은 형식)
   - 400 잘못된 요청 · 401 토큰 없음/무효 · 403 허용되지 않은 주체 · 429 동시 실행 초과 · 503 토큰 확인 불가
 - `GET /healthz` → 200 `{ok, node, runAs}`. `RUN_AS_USER` 계정이나 `runuser` 가 그 노드에 없으면 503 `{ok: false, reason}`
-  (60초마다 다시 확인). readinessProbe 가 이걸 보므로 그 노드 파드는 Ready 에서 빠지고, SAM 은 그 노드를 이유와 함께 SSH 로 실행한다
+  (60초마다 다시 확인). readinessProbe 가 이걸 보므로 그 노드 파드는 Ready 에서 빠지고, SAM 은 그 노드의 해결책을 실행하지 않고 이유를 남긴다
 - 실행: `nsenter -t 1 -m -u -i -n -p --` 로 호스트에 들어가 `RUN_AS_USER` 계정의 로그인 셸(`runuser -l`)로, 비어 있으면 root 의 `sh -c` 로 실행
-  - 지금 운영은 `RUN_AS_USER=sm` — SSH 실행기와 같은 계정이라 해결책 작성 규칙(sudo 는 필요할 때만)이 그대로 맞다
+  - 지금 운영은 `RUN_AS_USER=sm` — 예전 SSH 실행기와 같은 계정이라 해결책 작성 규칙(sudo 는 필요할 때만)이 그대로 맞다
   - 계정은 클러스터(DaemonSet)마다 정한다. 기존 운영 계정을 쓰려면 모든 노드에 같은 이름 · 로그인 셸 · 비밀번호 없는 sudo 가 있어야 하고,
     비우면 root — 이때 해결책의 `sudo …` 는 노드에 sudo 가 있어야 하고, NFS root_squash 경로는 root 가 거절될 수 있다.
     SAM 이나 AI 는 계정을 고를 수 없다
@@ -75,4 +75,4 @@ sudo kubectl apply -f infra/daemonsets/node-action-agent.yaml
 sudo kubectl -n node-action get pods -o wide
 ```
 
-SAM 쪽은 `.env.sam` 에 `NODE_EXEC_MODE=agent` 를 넣으면 이 에이전트로 실행한다 (`sam/README.md`).
+SAM 은 노드 해결책을 늘 이 에이전트로 실행한다 — 그 노드에 준비된 에이전트가 없으면 실행하지 않고 이유를 남긴다 (`sam/README.md`).

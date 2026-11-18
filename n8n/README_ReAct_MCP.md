@@ -115,8 +115,8 @@ Prometheus의 `external_labels`에 `cluster`(관측 대상 이름)와 `account`(
 ## SAM (Solution Action Module)
 
 승인된 플랜을 받아 `solution_type`에 따라 실행하는 모듈(별도 구현). 워크플로우는 플랜을 POST만 합니다.
-- `solution_type: "k8s"` → 마스터 노드에 SSH 접속 후 `kubectl` 적용 (`{{NODE}}` 플레이스홀더 치환)
-- `solution_type: "ssh"` → 해당 노드에 SSH 접속 후 조치
+- `solution_type: "k8s"` → 조치용 토큰(sam-actor)으로 SAM 안에서 `kubectl` → 클러스터 apiserver (`{{NODE}}` 플레이스홀더 치환)
+- `solution_type: "node"` (예전 이름 `"ssh"`) → apiserver pods/proxy 를 거쳐 그 노드의 `node-action-agent` 가 실행
 
 ## 사용 방법
 

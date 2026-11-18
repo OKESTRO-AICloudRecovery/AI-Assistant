@@ -2,7 +2,7 @@
 #
 #   sudo kubectl apply -f infra/rbac/mcp-readonly-rbac.yaml
 #
-# 조치(exec/write)는 SAM이 SSH로 수행하므로 MCP에는 get/list 권한만 부여한다.
+# 조치(exec/write)는 SAM 이 별도의 조치용 계정(sam-actor, sam-actor-rbac.yaml)으로 수행하므로 MCP에는 get/list 권한만 부여한다.
 # 생성 후 infra/rbac/make-kubeconfig.sh 로 이 ServiceAccount 토큰 기반 kubeconfig를 만든다.
 ---
 apiVersion: v1

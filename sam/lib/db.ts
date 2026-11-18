@@ -3,6 +3,7 @@ import { config } from "./config";
 import { logger } from "./logger";
 import {
   SOLUTION_TYPES,
+  normalizeSolutionType,
   type ExecuteOutcome,
   type RollbackOutcome,
   type RouteInfo,
@@ -74,7 +75,7 @@ export async function getAlertStatus(alertId: number): Promise<string | null> {
 
 /**
  * 롤백 라우팅을 위해 원래 실행 정보를 복원한다.
- * alert_logs.result 에는 ssh/k8s executor가 동일한 형태로 solutionType/targetHost를 기록한다.
+ * alert_logs.result 에는 node/k8s executor가 동일한 형태로 solutionType/targetHost를 기록한다.
  * (구버전 데이터 호환: 과거 `type` 키도 함께 읽는다.)
  */
 export async function getRouteInfo(
@@ -96,7 +97,10 @@ export async function getRouteInfo(
   }
 
   const stored = result.rows[0].result;
-  const solutionType = stored.solutionType ?? stored.type;
+  // 예전 실행 기록의 타입 이름 ssh 는 node 로 읽는다
+  const solutionType = normalizeSolutionType(stored.solutionType ?? stored.type) as
+    | SolutionType
+    | undefined;
 
   if (!solutionType || !SOLUTION_TYPES.includes(solutionType as SolutionType)) {
     return null;
@@ -205,7 +209,7 @@ export async function findClusterMetadata(
 }
 
 /**
- * k8s executor의 실행 결과를 저장한다. (ssh는 AAM이 직접 저장하므로 호출하지 않음)
+ * node · k8s executor의 실행 결과를 저장한다.
  * - alert_logs.result 갱신
  * - alerts.status = "done"
  */

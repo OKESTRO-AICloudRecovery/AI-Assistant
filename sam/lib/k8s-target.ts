@@ -12,13 +12,12 @@ import { NODE_PLACEHOLDER, isAllowedCommand, type StepPhase } from "./runner";
 import type { Step, StepExecutionResult } from "./schema";
 
 /**
- * k8s 해결책을 실행할 경로.
- *  - ssh: 지금처럼 k3s 마스터로 SSH + kubectl (note 가 있으면 apiserver 경로를 못 쓴 이유)
- *  - apiserver: 조치용 토큰으로 SAM 안에서 kubectl
+ * k8s 해결책을 실행할 곳 — 알람 클러스터의 조치용 토큰으로 apiserver 에 kubectl.
+ * 토큰을 못 찾으면 ok: false 와 이유 (실행하지 않는다 — SSH 대체 경로는 6단계에서 없앴다).
  */
 export type K8sTarget =
-  | { via: "ssh"; host: string; note?: string }
-  | { via: "apiserver"; conn: ActionConn };
+  | { ok: true; conn: ActionConn }
+  | { ok: false; reason: string };
 
 export type AlertActionConn =
   | { ok: true; conn: ActionConn; node: string | null }
@@ -52,41 +51,26 @@ export async function loadAlertActionConn(
   return { ok: true, conn: parsed.conn, node: scope.node };
 }
 
-/**
- * K8S_EXEC_MODE=apiserver 이고 알람 클러스터에 조치용 토큰이 등록돼 있을 때만 apiserver 경로를 고른다.
- * 그 밖에는 모두 지금의 SSH 경로로 실행한다 — 새 경로가 준비되지 않았다고 조치가 멈추지 않게.
- */
+/** 알람 클러스터의 조치용 토큰을 찾는다. 못 찾으면 이유를 남기고 ok: false. */
 export async function resolveK8sTarget(alertId: number): Promise<K8sTarget> {
-  const ssh = (note?: string): K8sTarget =>
-    note
-      ? { via: "ssh", host: config.k3s.masterHost, note }
-      : { via: "ssh", host: config.k3s.masterHost };
-
-  if (config.k8sExec.mode !== "apiserver") {
-    return ssh();
-  }
-
-  const fallback = (reason: string): K8sTarget => {
-    logger.warn(
-      { alertId, reason },
-      "k8s apiserver path unavailable — running this request over SSH",
-    );
-    return ssh(`apiserver 경로를 쓰지 못해 SSH 로 실행: ${reason}`);
+  const unavailable = (reason: string): K8sTarget => {
+    logger.warn({ alertId, reason }, "k8s apiserver path unavailable — not executing");
+    return { ok: false, reason: `조치용 토큰을 쓸 수 없음 — ${reason}` };
   };
 
   try {
     const loaded = await loadAlertActionConn(alertId);
-    if (!loaded.ok) return fallback(loaded.reason);
-    return { via: "apiserver", conn: loaded.conn };
+    if (!loaded.ok) return unavailable(loaded.reason);
+    return { ok: true, conn: loaded.conn };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return fallback(`접속정보 조회 실패: ${message}`);
+    return unavailable(`접속정보 조회 실패: ${message}`);
   }
 }
 
 /**
  * apiserver 경로에서 한 스텝을 실행한다.
- * runStepOnMaster(SSH 경로)와 같은 규칙({{NODE}} 치환 · 명령 통제 · DRY_RUN)을 따르고 같은 결과 형식을 돌려준다.
+ * {{NODE}} 치환 · 명령 통제 · DRY_RUN(precheck 만 실행) 규칙을 따르고 SAM 단계 결과 형식을 돌려준다.
  * 다른 점: "sudo kubectl" 은 "kubectl" 로 실행하고, K8S_SERVER_DRY_RUN=true 면 DRY_RUN 중 변경 명령을
  * --dry-run=server 로 apiserver 검증까지 받는다.
  */

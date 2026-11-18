@@ -11,7 +11,7 @@
 #   - 외부 포트 없음(hostPort · NodePort 없음). apiserver 를 거치지 않고 파드 IP 로 직접 들어온 요청도
 #     본문의 토큰을 SelfSubjectReview 로 확인해 sam-actor 일 때만 실행한다(ALLOWED_USERNAMES)
 #   - 이 파드의 ServiceAccount 에는 RBAC 를 하나도 붙이지 않는다 (토큰 확인은 보낸 토큰의 권한으로 호출)
-#   - 호스트 명령은 RUN_AS_USER 계정으로 실행 — 지금 SSH 실행기와 같은 계정(sm)이라 해결책 작성 규칙이 그대로 맞다
+#   - 호스트 명령은 RUN_AS_USER 계정으로 실행 — 예전 SSH 실행기와 같은 계정(sm)이라 해결책 작성 규칙이 그대로 맞다
 #   - 명령은 이 컨테이너의 cgroup 안에서 돈다. 아래 limits 가 해결책 명령의 상한이 되므로 넉넉히 둔다
 #
 # 이미지: 10.0.2.41:5000/node-action-agent:<버전> — 빌드/푸시는 node-action-agent/README.md
@@ -68,7 +68,7 @@ spec:
               value: "9102"
             - name: ALLOWED_USERNAMES
               value: system:serviceaccount:sam:sam-actor
-            # SSH 실행기(SSH_USER)와 같은 계정. 노드에 이 계정이 있어야 한다. 비우면 root 로 실행
+            # 예전 SSH 실행기와 같은 계정. 노드에 이 계정이 있어야 한다. 비우면 root 로 실행
             - name: RUN_AS_USER
               value: sm
             - name: DEFAULT_TIMEOUT

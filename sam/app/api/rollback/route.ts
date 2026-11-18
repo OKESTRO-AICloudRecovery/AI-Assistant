@@ -10,12 +10,12 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * WMS → SRM 롤백 엔드포인트.
+ * WMS → SAM 롤백 엔드포인트.
  *
  * 입력: { alertId, alertLogId, rollback: [{ id, command }] }
  *
  * alerts.status 가 done/resolved 일 때만 허용하고,
- * 원래 해결책을 적용했던 executor(ssh→AAM / k8s→k3s 마스터)로 롤백을 위임한다.
+ * 원래 해결책을 적용했던 executor(node / k8s)로 롤백을 위임한다.
  */
 export async function POST(request: Request) {
   const auth = verifyRequestAuth(request);

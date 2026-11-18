@@ -14,7 +14,6 @@
     "pino": "^10.3.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "ssh2": "^1.17.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -23,7 +22,6 @@
     "@types/pg": "^8.16.0",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/ssh2": "^1.15.5",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",
     "tailwindcss": "^4",

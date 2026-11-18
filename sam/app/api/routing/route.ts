@@ -10,8 +10,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * n8n → SRM 해결책 라우팅 엔드포인트.
- * solution.type 에 따라 ssh(AAM) / k8s(k3s 마스터) 로 위임한다.
+ * n8n → SAM 해결책 라우팅 엔드포인트.
+ * solutionType 에 따라 node(노드 조치 에이전트) / k8s(apiserver 에 kubectl) 실행기로 위임한다.
  */
 export async function POST(request: Request) {
   const auth = verifyRequestAuth(request);

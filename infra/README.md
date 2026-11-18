@@ -22,7 +22,6 @@ k3s 클러스터의 메트릭·로그·알람 인프라 매니페스트.
 Prometheus → Alertmanager → n8n → AI Agent → WMS 승인 → SAM 조치
                                                          ├ k8s : apiserver 로 kubectl (sam-actor 토큰)
                                                          └ node: apiserver pods/proxy → node-action-agent
-                                                           (SAM 의 K8S_EXEC_MODE · NODE_EXEC_MODE 를 끄면 SSH)
 ```
 
 ## 디렉토리

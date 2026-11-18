@@ -6,7 +6,7 @@ import { isAlertVisibleToOwner } from "@/lib/alertVisibility";
 import { approvalSteps, clusterOf, signApproval } from "@/lib/approval";
 
 // 사용자가 done/resolved 알람의 한 plan log 에 대해 "롤백" 버튼을 누르면 호출되는 엔드포인트.
-// 실제 롤백 명령 실행은 SRM(외부 서비스)이 담당 — 여기서는 그 서비스로 POST 전달만 한다.
+// 실제 롤백 명령 실행은 SAM(외부 서비스)이 담당 — 여기서는 그 서비스로 POST 전달만 한다.
 //
 // 정책:
 //  - alert.status 가 "done" 또는 "resolved" 가 아니면 거부 (수행 완료/해결 완료 알람만 롤백 가능)
@@ -82,7 +82,7 @@ export async function POST(
     // 실제로 적용된 (수락된) 해결책만 롤백할 수 있다.
     return NextResponse.json({ error: "log_not_approved" }, { status: 409 });
   }
-  // 한 plan log 에 대해 롤백은 여러 번 실행할 수 있다 — SRM 실패 후 재시도 또는
+  // 한 plan log 에 대해 롤백은 여러 번 실행할 수 있다 — SAM 실패 후 재시도 또는
   // 일부만 적용된 경우 재실행이 필요할 수 있으므로 횟수 제한 없음.
   // rollbackAppliedAt / rollbackBy / rollbackResult 는 "마지막 실행" 의 기록으로 덮어쓴다.
 
@@ -129,7 +129,7 @@ export async function POST(
       );
     }
 
-    // SRM 이 HTTP 2xx 로 응답해도 본문 안에서 실패를 보고할 수 있다.
+    // SAM 이 HTTP 2xx 로 응답해도 본문 안에서 실패를 보고할 수 있다.
     // 예: { result: { overallStatus: "ROLLBACK_FAILED", rollbackResults: [{ status: "FAILED", stderr: ... }] } }
     // 이 경우 성공으로 기록하면 안 됨 — 502 로 돌려주고 DB 에도 안 찍는다.
     const srmResponse = safeMaybeJson(text);
@@ -140,7 +140,7 @@ export async function POST(
       );
     }
 
-    // 성공 시 DB 에 기록 — 실행 시각/사용자/SRM 응답.
+    // 성공 시 DB 에 기록 — 실행 시각/사용자/SAM 응답.
     try {
       await prisma.alertLog.update({
         where: { id: log.id },
@@ -179,9 +179,9 @@ function safeMaybeJson(s: string): unknown {
   }
 }
 
-// SRM 의 2xx 응답 본문이 "실제로는 실패" 를 의미하는지 판정.
+// SAM 의 2xx 응답 본문이 "실제로는 실패" 를 의미하는지 판정.
 // 보수적으로 — "FAIL"/"ERROR" 키워드가 명시적으로 들어간 경우에만 실패로 본다.
-// SRM 의 성공 라벨은 케이스가 다양해서 (SUCCESS, ROLLBACK_SUCCEEDED, SUCCEEDED ...)
+// SAM 의 성공 라벨은 케이스가 다양해서 (SUCCESS, ROLLBACK_SUCCEEDED, SUCCEEDED ...)
 // 화이트리스트보다 블랙리스트가 안전하다.
 //
 // 실패 신호:
