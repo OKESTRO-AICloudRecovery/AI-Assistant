@@ -57,11 +57,6 @@ services:
       - .env.sam
     ports:
       - "9100:9100"
-    # ssh 타입(문제 노드 직접 SSH, SSH_USER=sm)용 개인키 마운트 → /run/secrets/sam_key (=SSH_KEY_PATH).
-    # 이 키는 passphrase 가 없어야 하고, 대응 공개키가 각 노드 sm 계정 authorized_keys 에 있어야 한다.
-    # (master 위임(k3s)은 비밀번호 인증이라 별도 마운트 불필요. 키로 바꾸려면 k3s_key 를 추가 마운트)
-    volumes:
-      - /home/sm/.ssh/sam_node_key:/run/secrets/sam_key:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9100/api/health || exit 1"]
       interval: 10s
