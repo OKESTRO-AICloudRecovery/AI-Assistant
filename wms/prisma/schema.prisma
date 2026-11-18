@@ -116,7 +116,7 @@ model AlertLog {
   koResultSummary   String?   @map("ko_result_summary")
   // n8n LLM 이 만든 해결책 요약 페이로드 — JSON 문자열로 저장.
   solutionSummary   String?   @map("solution_summary")
-  // 해결책 적용 방식 — 현재 "k8s" / "ssh" 두 종류. 자유 문자열로 두고 화면에서만 알려진 값을 예쁘게 표시한다.
+  // 해결책 적용 방식 — 현재 "k8s" / "node"(예전 이름 "ssh") 두 종류. 자유 문자열로 두고 화면에서만 알려진 값을 예쁘게 표시한다.
   solutionType      String?   @map("solution_type")
   // ReAct 루프에서 AI 가 이 해결책을 도출하며 호출한 MCP 도구 사용 내역 — 관리자가 도구를 제대로 썼는지 확인하는 용도.
   // { mode, iterations, calls: [{ tool, server, args, result_preview }] } 형태의 JSON 문자열. ReAct 경로가 아니면 NULL.
@@ -126,10 +126,10 @@ model AlertLog {
   // verify_result 는 { verdict, score, short_comment, reason } 형태의 JSON 문자열.
   verifyResult      String?   @map("verify_result")
   verifiedAt        DateTime? @map("verified_at") @db.Timestamptz(6)
-  // 롤백 실행 기록 — SRM 으로 롤백을 성공적으로 보낸 시점에 채워진다. 한 log 당 1회만 허용.
+  // 롤백 실행 기록 — SAM 으로 롤백을 성공적으로 보낸 시점에 채워진다. 한 log 당 1회만 허용.
   rollbackAppliedAt DateTime? @map("rollback_applied_at") @db.Timestamptz(6)
   rollbackBy        String?   @map("rollback_by") @db.VarChar(50)
-  // SRM 응답 본문 — JSON 이면 JSON 문자열, 아니면 raw text. 디버깅용으로 그대로 보관.
+  // SAM 응답 본문 — JSON 이면 JSON 문자열, 아니면 raw text. 디버깅용으로 그대로 보관.
   rollbackResult    String?   @map("rollback_result")
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)

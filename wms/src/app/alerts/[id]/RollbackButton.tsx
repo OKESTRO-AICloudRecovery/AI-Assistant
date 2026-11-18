@@ -10,7 +10,7 @@ import type { RollbackStep } from "@/lib/rollback";
 //   1) empty — plan.rollback 이 비어있거나 모든 step 이 no-op. disabled + "rollback 명령 없음" 안내.
 //   2) ready — 실행 가능. 클릭 시 확인 모달 → "롤백 실행" → API POST.
 //
-// 정책상 롤백은 여러 번 실행 가능 (SRM 실패 시 재시도, 또는 일부만 적용되었을 때 재실행).
+// 정책상 롤백은 여러 번 실행 가능 (SAM 실패 시 재시도, 또는 일부만 적용되었을 때 재실행).
 // 이전 실행 기록이 있으면 ready 모달 안에서 같이 노출하고, 버튼 라벨도 "롤백 재실행" 으로 바뀐다.
 
 export default function RollbackButton({
@@ -118,8 +118,8 @@ function ReadyView({
         return;
       }
       if (res.ok && data.ok) {
-        setDone("롤백 실행이 완료되었습니다. SRM 응답을 확인하세요.");
-        // SRM 응답 본문 — string 으로 왔으면 JSON parse 시도 후 보관
+        setDone("롤백 실행이 완료되었습니다. SAM 응답을 확인하세요.");
+        // SAM 응답 본문 — string 으로 왔으면 JSON parse 시도 후 보관
         const sr =
           typeof data.srm_response === "string"
             ? (safeJson(data.srm_response) ?? data.srm_response)
@@ -157,7 +157,7 @@ function ReadyView({
         title={
           hasHistory
             ? `이전 실행: ${lastAt}${lastApplied.by ? ` · ${lastApplied.by}` : ""} — 다시 실행할 수 있습니다`
-            : "이 해결책을 롤백 — SRM 으로 실행 요청을 보냅니다"
+            : "이 해결책을 롤백 — SAM 으로 실행 요청을 보냅니다"
         }
       >
         {hasHistory ? `롤백 재실행 (마지막 ${lastAt})` : "롤백"}
@@ -197,7 +197,7 @@ function ReadyView({
                   </div>
                 )}
                 <div className="kv__row">
-                  <dt>SRM 응답</dt>
+                  <dt>SAM 응답</dt>
                   <dd>
                     {lastApplied.result && lastApplied.result.length > 0 ? (
                       <pre style={{ margin: 0, maxHeight: 160, overflow: "auto" }}>
@@ -214,7 +214,7 @@ function ReadyView({
             </div>
           )}
           <p style={{ margin: "0 0 12px", color: "#475569" }}>
-            아래 롤백 단계가 SRM 으로 {hasHistory ? "다시 " : ""}전송됩니다. 진행하시겠습니까?
+            아래 롤백 단계가 SAM 으로 {hasHistory ? "다시 " : ""}전송됩니다. 진행하시겠습니까?
           </p>
           <ul className="rollback-steps">
             {rollback.map((step, i) => (
@@ -270,8 +270,8 @@ function ReadyView({
 }
 
 // ── 성공 상세 표시 ─────────────────────────────────────────────
-// submit 직후 SRM 이 동기로 돌려준 응답을 모달 안에서 바로 보여준다.
-// 실패 표시와 동일한 SRM 스키마를 인식하되 색상만 성공 톤.
+// submit 직후 SAM 이 동기로 돌려준 응답을 모달 안에서 바로 보여준다.
+// 실패 표시와 동일한 SAM 스키마를 인식하되 색상만 성공 톤.
 function SuccessDetail({ result }: { result: unknown }) {
   if (typeof result === "string") {
     return (
@@ -333,7 +333,7 @@ function SuccessDetail({ result }: { result: unknown }) {
     >
       {overall && (
         <div style={{ fontWeight: 600, color: "#166534", marginBottom: 8 }}>
-          SRM overallStatus: {overall}
+          SAM overallStatus: {overall}
         </div>
       )}
       {steps?.map((s, i) => {
@@ -442,8 +442,8 @@ function SuccessDetail({ result }: { result: unknown }) {
 }
 
 // ── 실패 상세 표시 ─────────────────────────────────────────────
-// SRM 응답에서 단계별 실패 정보를 구조화해서 보여준다.
-// 알려진 SRM 스키마 (overallStatus + rollbackResults[]) 를 우선 인식하고,
+// SAM 응답에서 단계별 실패 정보를 구조화해서 보여준다.
+// 알려진 SAM 스키마 (overallStatus + rollbackResults[]) 를 우선 인식하고,
 // 그 외의 경우엔 JSON 그대로 pre 로 fallback.
 type SrmStep = {
   id?: unknown;
@@ -512,7 +512,7 @@ function FailureDetail({ result }: { result: unknown }) {
     >
       {overall && (
         <div style={{ fontWeight: 600, color: "#991b1b", marginBottom: 8 }}>
-          SRM overallStatus: {overall}
+          SAM overallStatus: {overall}
         </div>
       )}
       {steps?.map((s, i) => {
@@ -675,9 +675,9 @@ function humanizeError(code: string | undefined): string {
       return "해당 해결책을 찾을 수 없습니다.";
     case "srm_failed":
     case "rollback_forward_failed":
-      return "SRM 에 롤백 요청을 보내지 못했습니다.";
+      return "SAM 에 롤백 요청을 보내지 못했습니다.";
     case "srm_rollback_failed":
-      return "SRM 이 롤백을 실행했지만 실패로 끝났습니다. 아래 단계별 결과를 확인하세요.";
+      return "SAM 이 롤백을 실행했지만 실패로 끝났습니다. 아래 단계별 결과를 확인하세요.";
     case "log_id_required":
       return "log_id 가 누락되었습니다.";
     default:

@@ -1193,7 +1193,7 @@ a.back:hover {
   min-width: 36px;
 }
 
-/* 해결책 적용 방식 뱃지 — k8s / ssh 등. 알려진 값은 전용 톤, 그 외는 중립 톤. */
+/* 해결책 적용 방식 뱃지 — k8s / node 등. 알려진 값은 전용 톤, 그 외는 중립 톤. */
 
 .solution-type {
   display: inline-flex;

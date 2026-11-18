@@ -147,7 +147,7 @@ npm run dev                              # http://localhost:3000
 | `WMS_INGEST_BEARER` | *(없음)* | n8n 등 외부 자동화가 `/api/alerts/plan`, `/api/alerts/resolved` 로 알람을 인입할 때 검증하는 단일 bearer 토큰. **미설정 시 두 라우트는 503**. 생성: `openssl rand -hex 32` |
 | `WMS_APPROVAL_WEBHOOK_URL` | *(없음)* | 수락/거절 결과를 forward 할 외부 자동화(웹훅) URL |
 | `WMS_VERIFY_WEBHOOK_URL` | *(없음)* | 해결책 검증을 요청할 외부 검증기(웹훅) URL |
-| `WMS_ROLLBACK_URL` | *(없음)* | 롤백 실행 엔드포인트(SRM) URL |
+| `WMS_ROLLBACK_URL` | *(없음)* | 롤백 실행 엔드포인트(SAM `/api/rollback`) URL |
 | `WMS_ROLLBACK_AUTH_BEARER` | *(없음)* | 위 URL 호출 시 `Authorization: Bearer <token>` 헤더로 첨부될 토큰 |
 | `SEED_ON_START` | `1` (compose) / `0` (이미지 기본) | `1` 이면 컨테이너 부팅 시 `prisma/seed.js` 실행 (truncate-then-insert) |
 | `PORT` | `3000` | Next standalone 서버 포트 |
@@ -316,7 +316,7 @@ WMS 가 `WMS_VERIFY_WEBHOOK_URL` 로 `{ alert, plan }` 을 POST 하고 응답을
 
 #### POST `/api/alerts/:id/rollback` (Bearer 필요)
 
-`alert.status ∈ {done, resolved}` 이고 대상 log 가 `is_approve=true` 이며 `plan.rollback[]` 이 비어있지 않을 때만 허용. SRM(`WMS_ROLLBACK_URL`)으로 `{ alertId, alertLogId, rollback }` 을 POST 한다. SRM 의 2xx 응답이라도 본문에 `FAIL`/`ERROR` 키워드가 보이면 실패로 간주해 DB 기록을 남기지 않고 502 로 응답.
+`alert.status ∈ {done, resolved}` 이고 대상 log 가 `is_approve=true` 이며 `plan.rollback[]` 이 비어있지 않을 때만 허용. SAM(`WMS_ROLLBACK_URL`)으로 `{ alertId, alertLogId, rollback }` 을 POST 한다. SAM 의 2xx 응답이라도 본문에 `FAIL`/`ERROR` 키워드가 보이면 실패로 간주해 DB 기록을 남기지 않고 502 로 응답.
 
 ### 4. 알람 인입
 
@@ -337,7 +337,7 @@ WMS 가 `WMS_VERIFY_WEBHOOK_URL` 로 `{ alert, plan }` 을 POST 하고 응답을
   },
   "alert_summary":    { … LLM 알람 요약 객체 … },
   "solution_summary": { … LLM 해결책 요약 객체 … },
-  "solution_type":    "k8s" | "ssh" | "<자유 문자열>",
+  "solution_type":    "k8s" | "node"(예전 이름 "ssh") | "<자유 문자열>",
   "plan": { "version": "1.0", "prechecks": [], "actions": [], "rollback": [] }
 }
 ```
