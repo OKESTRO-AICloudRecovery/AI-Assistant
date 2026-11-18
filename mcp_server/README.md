@@ -6,7 +6,7 @@
 
 > 이 버전은 논문 프로토타입(stdio)을 **운영 구성에 맞게 변형**한 것입니다.
 > - **HTTP transport**: n8n과 MCP 서버가 **서로 다른 호스트**에 있으므로 HTTP/JSON-RPC로 통신합니다.
-> - **읽기 전용(observation only)**: 실제 조치 실행은 MCP가 아니라 **SAM(Solution Action Module)** 이 SSH로 수행합니다. 따라서 K8s MCP의 `exec_pod_command`(Pod 내 명령 실행) Tool은 **제거**되었습니다.
+> - **읽기 전용(observation only)**: 실제 조치 실행은 MCP가 아니라 **SAM(Solution Action Module)** 이 별도의 조치용 계정(sam-actor)으로 대상 클러스터의 apiserver 를 거쳐 수행합니다. 따라서 K8s MCP의 `exec_pod_command`(Pod 내 명령 실행) Tool은 **제거**되었습니다.
 
 > ## ⚠️ 멀티테넌트 전환 (중요)
 > 이 MCP 배포 하나로 **여러 고객사 클러스터**를 다룹니다. 단일 backend 환경변수
@@ -141,7 +141,7 @@ curl -sk https://<master>:6443/version            # K8s API (TLS, 401이어도 "
 ## 5. Kubernetes 권한 (RBAC) — 핵심
 
 K8s MCP는 `kubectl`로 클러스터에 질의합니다. 필요한 동작은 전부 **읽기(get/list)** 뿐이므로
-(조치는 SAM이 SSH로 수행), **읽기 전용 ServiceAccount + ClusterRole** 하나면 충분합니다.
+(조치는 SAM 이 별도의 조치용 계정 sam-actor 로 수행), **읽기 전용 ServiceAccount + ClusterRole** 하나면 충분합니다.
 아래 a~d 순서로 진행합니다.
 
 > 왜 admin kubeconfig를 그냥 복사하지 않나요? 최소 권한 원칙 때문입니다. 읽기 전용 SA를 쓰면
@@ -264,4 +264,4 @@ const MCP_SERVERS = {
   **공개망에 노출하지 말고** VPN(예: Tailscale) 또는 사설망 내부에서만 접근되게 하세요.
   현재 MCP HTTP 엔드포인트에는 별도 인증이 없습니다(포트에 닿는 누구나 조회 가능).
 - K8s 권한은 위 읽기 전용 SA로 제한하고, admin kubeconfig를 MCP 호스트에 두지 마세요.
-- 실제 변경/조치는 전부 SAM이 승인된 플랜에 대해서만 SSH로 수행합니다(MCP와 분리).
+- 실제 변경/조치는 전부 SAM이 승인된 플랜에 대해서만 조치용 계정(sam-actor)으로 수행합니다(MCP와 분리).

@@ -6,9 +6,9 @@ Kubernetes MCP Server for Incident Response (read-only)
 
 ⚠️ 이 서버는 "관찰(read-only) 전용"이다.
    실제 조치(명령 실행)는 MCP가 아니라 SAM(Solution Action Module)이
-   solution_type에 따라 SSH로 수행한다:
-     - solution_type="k8s" → 마스터 노드에 SSH로 접속하여 kubectl 적용
-     - solution_type="ssh" → 해당 노드에 SSH로 접속하여 조치
+   별도의 조치용 계정(sam-actor)으로 대상 클러스터의 apiserver 를 거쳐 수행한다:
+     - solution_type="k8s"  → SAM 안에서 kubectl 로 apiserver 호출
+     - solution_type="node" → apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent 가 실행
    따라서 기존의 exec_pod_command(Pod 내 명령 실행) Tool은 제거되었다.
 
 장애 원인 분석/검증에 특화된 읽기 전용 Tool:

@@ -235,5 +235,5 @@ docker compose exec prometheus-mcp python3 -c "import os;print(os.environ.get('D
 - MCP 의 DB 계정은 **`nodes` 테이블 read 전용**으로 최소화한다.
 - `CLUSTER_SECRET_KEY` 는 고객사 토큰을 복호화하는 키다. WMS 와 동일 값이며, 유출 시 모든 고객사
   자격증명이 위험하므로 시크릿 매니저/`.env` 권한 관리에 주의한다.
-- 고객사 토큰은 **읽기 전용**이다. 실제 조치/변경은 MCP 가 아니라 SAM 모듈이 SSH 로 수행한다 (k8s-mcp 는 관찰 전용).
+- 고객사 토큰은 **읽기 전용**이다. 실제 조치/변경은 MCP 가 아니라 SAM 모듈이 별도의 조치용 토큰(sam-actor)으로 수행한다 (k8s-mcp 는 관찰 전용).
 - `.env` 는 비밀정보이므로 git 에 커밋하지 않는다. (`.gitignore` 확인)
