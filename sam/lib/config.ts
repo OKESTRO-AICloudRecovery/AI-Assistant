@@ -64,10 +64,9 @@ function csv(name: string, defaultValue: string[]): string[] {
 /**
  * SAM (Solution & Action Module) 설정.
  *
- * 구 SRM(라우팅 + k8s 실행) 과 구 AAM(ssh 실행)을 하나로 통합한 단일 서비스.
- *  - ssh 타입 → 문제 노드에 직접 SSH (아래 ssh 블록)
- *  - k8s 타입 → k3s 마스터로 SSH + kubectl (아래 k3s 블록)
- *    K8S_EXEC_MODE=apiserver 면 조치용 토큰으로 SAM 안에서 kubectl (아래 k8sExec 블록)
+ * 승인된 해결책을 대상 클러스터의 apiserver 를 통해서만 실행한다 (design/EXECUTION-PATH — SSH 경로는 없앴다).
+ *  - k8s 타입 → 알람 클러스터의 조치용 토큰으로 SAM 안에서 kubectl (아래 k8sExec 블록)
+ *  - node 타입 → 같은 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent (아래 nodeExec 블록)
  */
 export const config = {
   port: optionalNumber("PORT", 9100),
@@ -82,68 +81,11 @@ export const config = {
     allowedIps: csv("SAM_ALLOWED_IPS", ["127.0.0.1"]),
   },
 
-  // ssh 타입 → 문제 노드(임의 호스트)에 직접 SSH 접속 (구 AAM 역할)
-  ssh: {
-    user: optional("SSH_USER", "hm"),
-    port: optionalNumber("SSH_PORT", 22),
-    keyPath: optional("SSH_KEY_PATH", "/run/secrets/sam_key"),
-    connectTimeoutMs: optionalNumber("SSH_TIMEOUT_MS", 15000),
-    commandTimeoutMs: optionalNumber("SSH_COMMAND_TIMEOUT_MS", 60000),
-
-    /**
-     * 대상 호스트별 SSH 호스트키 핀(MITM 방지). 형식: "host=SHA256:...,host2=SHA256:..."
-     * 비어 있으면 검증을 건너뛰되 경고를 남긴다.
-     * 지문 얻기: ssh-keyscan -t ed25519 <host> | ssh-keygen -lf -
-     */
-    knownHosts: csv("SSH_KNOWN_HOSTS", []),
-
-    /** true면 핀이 없는 호스트는 접속 거부. 기본 false(경고 후 진행). */
-    strictHostKey: optionalBoolean("SSH_STRICT_HOST_KEY", false),
-  },
-
-  // k8s 타입 → k3s 마스터 노드로 위임(SSH + kubectl)할 때 사용하는 설정
-  k3s: {
-    masterHost: optional("K3S_MASTER_HOST", "10.0.2.42"),
-    sshUser: optional("K3S_SSH_USER", "hm"),
-    sshPort: optionalNumber("K3S_SSH_PORT", 22),
-
-    /**
-     * 인증 방식: K3S_SSH_PASSWORD 가 설정되면 비밀번호 인증(keyboard-interactive 포함),
-     * 비어 있으면 K3S_SSH_KEY_PATH 의 개인키로 키 인증을 사용한다.
-     */
-    sshPassword: optional("K3S_SSH_PASSWORD", ""),
-    sshKeyPath: optional("K3S_SSH_KEY_PATH", "/run/secrets/k3s_key"),
-
-    /**
-     * 마스터 SSH 호스트키 핀(MITM 방지).
-     * OpenSSH SHA256 지문(예: "SHA256:abc..." 또는 base64만) 또는 sha256 hex.
-     * 설정되면 접속 시 서버 호스트키를 검증하고 불일치면 연결을 거부한다.
-     */
-    hostKey: optional("K3S_HOST_KEY", ""),
-
-    /**
-     * kubectl 권한 회피용. 비어 있지 않으면 마스터에서 실행하는 각 명령 앞에 붙는다.
-     * 예) "KUBECONFIG=/etc/rancher/k3s/k3s.yaml"
-     */
-    commandPrefix: optional("K3S_COMMAND_PREFIX", ""),
-
-    connectTimeoutMs: optionalNumber("K3S_SSH_TIMEOUT_MS", 15000),
-    commandTimeoutMs: optionalNumber("K3S_SSH_COMMAND_TIMEOUT_MS", 60000),
-  },
-
   /**
-   * k8s 타입 실행 경로 (design/EXECUTION-PATH 2단계).
-   *  - "ssh"(기본): 지금처럼 위 k3s 블록의 마스터로 SSH + kubectl. 아래 나머지 설정은 쓰이지 않는다.
-   *  - "apiserver": 알람의 cluster 라벨로 WMS 클러스터 접속정보를 찾아, 조치용 토큰(sam-actor)으로
-   *    SAM 안에서 kubectl 을 실행한다(apiserver 직접 호출). 조치용 토큰이 없거나 접속정보를 못 찾으면
-   *    그 요청은 ssh 경로로 실행하고 이유를 결과(execPathNote)에 남긴다.
-   * 이미지만 바꿔서는 동작이 바뀌지 않도록 기본값을 ssh 로 둔다.
+   * k8s 타입 실행 — 알람의 cluster 라벨로 WMS 클러스터 접속정보를 찾아, 조치용 토큰(sam-actor)으로
+   * SAM 안에서 kubectl 을 실행한다(apiserver 직접 호출). 조치용 토큰을 못 찾으면 실행하지 않고 단계마다 이유를 남긴다.
    */
   k8sExec: {
-    mode: (optional("K8S_EXEC_MODE", "ssh").trim().toLowerCase() === "apiserver"
-      ? "apiserver"
-      : "ssh") as "ssh" | "apiserver",
-
     /** 명령 하나의 실행 시간 상한. 기본 120초 (실험 F1-2: sleep 60 이 60초 예산을 다 써 거짓 실패) */
     commandTimeoutMs: optionalNumber("K8S_COMMAND_TIMEOUT_MS", 120000),
 
@@ -163,16 +105,11 @@ export const config = {
   },
 
   /**
-   * node 타입(예전 ssh) 실행 경로 (design/EXECUTION-PATH 4단계).
-   *  - "ssh"(기본): 지금처럼 대상 노드에 SSH (위 ssh 블록). 아래 나머지 설정은 쓰이지 않는다.
-   *  - "agent": 알람 클러스터의 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent 가 실행.
-   *    조치용 토큰이나 그 노드의 에이전트 파드를 못 찾으면 그 요청은 SSH 로 실행하고 이유를 결과(execPathNote)에 남긴다.
-   * 이미지만 바꿔서는 동작이 바뀌지 않도록 기본값을 ssh 로 둔다. 조치용 토큰 복호화 키는 위 k8sExec 와 같다.
+   * node 타입(예전 ssh) 실행 — 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent 가 실행.
+   * 토큰이나 그 노드의 준비된 에이전트 파드를 못 찾으면 실행하지 않고 단계마다 이유를 남긴다.
+   * 조치용 토큰 복호화 키는 위 k8sExec 와 같다.
    */
   nodeExec: {
-    mode: (optional("NODE_EXEC_MODE", "ssh").trim().toLowerCase() === "agent"
-      ? "agent"
-      : "ssh") as "ssh" | "agent",
     agentNamespace: optional("NODE_AGENT_NAMESPACE", "node-action"),
     agentPort: optionalNumber("NODE_AGENT_PORT", 9102),
     /** 명령 하나의 실행 시간 상한 (에이전트에 timeoutSec 로 넘긴다). 기본 120초 */
@@ -202,7 +139,7 @@ export const config = {
     maxCommandLength: optionalNumber("SAM_MAX_COMMAND_LENGTH", 2000),
 
     /**
-     * 위험 명령어 패턴 차단 여부. (ssh / k8s 공통)
+     * 위험 명령어 패턴 차단 여부. (node / k8s 공통)
      *
      * 기본 false: 해결책은 사람이 검토 후 승인하므로 승인된 command를 전부 실행한다.
      * SAM_COMMAND_FILTER=true 로 설정하면 아래 dangerousPatterns 차단이 켜진다.

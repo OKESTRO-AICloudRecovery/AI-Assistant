@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 /**
- * k8s 해결책 apiserver 경로(K8S_EXEC_MODE=apiserver)에서 쓰는 순수 함수 모음.
+ * apiserver 경로(k8s 해결책 kubectl · node 해결책 에이전트 호출)에서 쓰는 순수 함수 모음.
  * DB · 설정 · 로거에 의존하지 않아 단독으로 시험할 수 있다.
  *
  *  - WMS 클러스터 접속정보(nodes.metadata.conn)의 조치용 토큰 복호화
@@ -150,16 +150,6 @@ export function normalizeKubectlCommand(command: string): string {
   return command
     .replace(/\bsudo\s+(?:-[A-Za-z]+\s+)*(?=kubectl\b)/g, "")
     .replace(/\bKUBECONFIG=\S+\s+(?=kubectl\b)/g, "");
-}
-
-/**
- * SSH(마스터) 경로 호환: 명령 첫머리의 sudo 없는 "kubectl" 을 "sudo kubectl" 로 실행한다.
- * 마스터의 k3s kubeconfig(/etc/rancher/k3s/k3s.yaml)는 root 만 읽을 수 있어서, 해결책 작성 규칙이
- * sudo 를 빼도(3단계) K8S_EXEC_MODE=ssh 나 SSH 대체 실행이 지금처럼 동작하게 하기 위함이다.
- * 이미 "sudo kubectl" 인 명령과, 명령 첫머리가 아닌 kubectl(예: echo kubectl)은 그대로 둔다.
- */
-export function ensureSudoKubectl(command: string): string {
-  return command.replace(/(^|[;&|(\n]\s*)kubectl\b/g, "$1sudo kubectl");
 }
 
 // ──────────────────────────────────────────────

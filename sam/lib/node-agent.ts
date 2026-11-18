@@ -13,44 +13,36 @@ import { isAllowedCommand, type StepPhase } from "./runner";
 import type { Step, StepExecutionResult } from "./schema";
 
 /**
- * node 해결책을 실행할 경로.
- *  - ssh: 지금처럼 대상 노드에 SSH (note 가 있으면 에이전트 경로를 못 쓴 이유)
- *  - agent: 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent
+ * node 해결책을 실행할 곳 — 조치용 토큰으로 apiserver pods/proxy 를 거쳐 그 노드의 node-action-agent.
+ * 토큰이나 준비된 에이전트 파드를 못 찾으면 ok: false 와 이유 (실행하지 않는다 — SSH 대체 경로는 6단계에서 없앴다).
  */
 export type NodeTarget =
-  | { via: "ssh"; note?: string }
-  | { via: "agent"; conn: ActionConn; pod: string; nodeName: string };
+  | { ok: true; conn: ActionConn; pod: string; nodeName: string }
+  | { ok: false; reason: string };
 
-export type AgentNodeTarget = Extract<NodeTarget, { via: "agent" }>;
+export type AgentNodeTarget = Extract<NodeTarget, { ok: true }>;
 
-/**
- * NODE_EXEC_MODE=agent 이고, 알람 클러스터에 조치용 토큰이 있고, 대상 노드에 준비된 에이전트 파드가 있을 때만
- * 에이전트 경로를 고른다. 그 밖에는 모두 지금의 SSH 경로 — 새 경로가 준비되지 않았다고 조치가 멈추지 않게.
- */
+/** 알람 클러스터의 조치용 토큰과 대상 노드의 준비된 에이전트 파드를 찾는다. 못 찾으면 이유를 남기고 ok: false. */
 export async function resolveNodeTarget(
   alertId: number,
   targetHost: string,
 ): Promise<NodeTarget> {
-  if (config.nodeExec.mode !== "agent") {
-    return { via: "ssh" };
-  }
-
-  const fallback = (reason: string): NodeTarget => {
+  const unavailable = (reason: string): NodeTarget => {
     logger.warn(
       { alertId, targetHost, reason },
-      "node agent path unavailable — running this request over SSH",
+      "node agent path unavailable — not executing",
     );
-    return { via: "ssh", note: `에이전트 경로를 쓰지 못해 SSH 로 실행: ${reason}` };
+    return { ok: false, reason: `노드 조치 에이전트를 쓸 수 없음 — ${reason}` };
   };
 
   const namespace = config.nodeExec.agentNamespace;
   if (!K8S_NAME.test(namespace)) {
-    return fallback(`NODE_AGENT_NAMESPACE 값이 올바르지 않음: ${namespace}`);
+    return unavailable(`NODE_AGENT_NAMESPACE 값이 올바르지 않음: ${namespace}`);
   }
 
   try {
     const loaded = await loadAlertActionConn(alertId);
-    if (!loaded.ok) return fallback(loaded.reason);
+    if (!loaded.ok) return unavailable(loaded.reason);
 
     const listed = await runKubectlCommand(
       loaded.conn,
@@ -59,33 +51,33 @@ export async function resolveNodeTarget(
     );
     if (listed.exitCode !== 0) {
       const detail = (listed.stderr || listed.stdout).trim().slice(0, 300);
-      return fallback(`에이전트 파드 조회 실패: ${detail}`);
+      return unavailable(`에이전트 파드 조회 실패: ${detail}`);
     }
 
     let podList: unknown;
     try {
       podList = JSON.parse(listed.stdout);
     } catch {
-      return fallback("에이전트 파드 목록을 읽지 못함");
+      return unavailable("에이전트 파드 목록을 읽지 못함");
     }
 
     const hints = [loaded.node, targetHost];
     const pod = selectAgentPod(podList, hints);
     if (!pod) {
       const where = hints.filter(Boolean).join(" / ");
-      return fallback(`노드 '${where}' 에서 준비된 에이전트 파드를 찾지 못함`);
+      return unavailable(`노드 '${where}' 에서 준비된 에이전트 파드를 찾지 못함`);
     }
 
-    return { via: "agent", conn: loaded.conn, pod: pod.name, nodeName: pod.nodeName };
+    return { ok: true, conn: loaded.conn, pod: pod.name, nodeName: pod.nodeName };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return fallback(`에이전트 조회 실패: ${message}`);
+    return unavailable(`에이전트 조회 실패: ${message}`);
   }
 }
 
 /**
  * 에이전트 경로에서 한 스텝을 실행한다.
- * SSH 실행기의 runStep 과 같은 규칙(명령 통제 · DRY_RUN 은 precheck 만 실행)을 따르고 같은 결과 형식을 돌려준다.
+ * 명령 통제 · DRY_RUN(precheck 만 실행) 규칙을 따르고 SAM 단계 결과 형식을 돌려준다.
  * 요청 본문(조치용 토큰 포함)은 kubectl 의 stdin 으로만 넘긴다.
  */
 export async function runStepViaAgent(

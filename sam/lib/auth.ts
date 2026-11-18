@@ -3,7 +3,7 @@ import { config } from "./config";
 import { getClientIp, isAllowedIp } from "./ip";
 
 /**
- * SRM 인바운드 인증: n8n / WMS 가 호출한다.
+ * SAM 인바운드 인증: n8n / WMS 가 호출한다.
  * IP 허용목록 + Bearer 토큰을 검증한다.
  */
 export function verifyRequestAuth(request: Request):
