@@ -1,0 +1,15 @@
+# apiserver 감사 로그 — 마스터 노드의 k3s 설정 조각 (kubectl apply 대상 아님)
+#
+#   마스터 위치: /etc/rancher/k3s/config.yaml.d/audit.yaml
+#   적용 · 확인 · 되돌리기: infra/audit/README.md   (되돌리기 = 이 파일을 지우고 k3s 재시작)
+#
+# 키 끝의 '+' 는 config.yaml 등에 이미 kube-apiserver-arg 가 있어도 덮어쓰지 않고 뒤에 붙인다.
+kube-apiserver-arg+:
+  # 무엇을 남길지 (audit-policy.yaml)
+  - audit-policy-file=/etc/rancher/k3s/audit-policy.yaml
+  # 어디에 남길지 — 디렉터리는 apiserver 가 root 전용으로 만든다. /var/log 아래라 나중에 promtail 로 모을 수 있다
+  - audit-log-path=/var/log/k3s-audit/audit.log
+  # 파일 하나가 100MB 가 되면 새 파일로 넘기고, 넘긴 파일은 10개 · 365일까지 둔다 (최대 약 1.1GB)
+  - audit-log-maxsize=100
+  - audit-log-maxbackup=10
+  - audit-log-maxage=365

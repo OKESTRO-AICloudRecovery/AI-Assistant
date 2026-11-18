@@ -31,8 +31,12 @@ base/         네임스페이스
 daemonsets/   node-exporter, promtail, node-diag-agent, node-action-agent
 monitoring/   Loki, Prometheus, Alertmanager, Grafana, KSM
 rbac/         K8s MCP 읽기 전용 RBAC(+pods/proxy) + kubeconfig 생성 스크립트, SAM 조치용 RBAC(sam-actor) (마스터에서 실행)
+audit/        apiserver 감사 로그 정책 + k3s 설정 조각 (마스터 k3s 설정에 복사, kubectl apply 대상 아님)
 fault-test/   장애 유발 테스트 매니페스트
 ```
+
+> **apiserver 감사 로그** 는 SAM 조치(sam-actor 요청)를 클러스터 쪽에서도 남깁니다.
+> 적용 · 확인 · 되돌리기는 [audit/README.md](audit/README.md) 참고 (마스터 k3s 재시작 1회).
 
 > **node-diag-agent** 는 `df`/`du` 로 안 보이는 노드 파일시스템 '현재 상태'를 read-only 로
 > 조회하는 진단 모듈입니다. node-diag-mcp 가 Kubernetes API server 의 pods/proxy 로 호출합니다.
