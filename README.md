@@ -37,4 +37,4 @@ Prometheus → Alertmanager → n8n (LLM ⇄ MCP 서버) → WMS (운영자 승�
 
 ---
 
-**English.** AI-Assistant is an alert-to-action incident response service for Kubernetes. For each Prometheus alert, an n8n workflow lets an LLM investigate through MCP servers (metrics, logs, cluster state, node diagnostics) and draft a remediation plan. An operator reviews it in the web console (WMS), and the action module (SAM) runs the approved plan through the cluster's API server with a least-privilege account — no SSH — recording each result and supporting rollback.
+**English.** AI-Assistant is an alert-to-action incident response service for Kubernetes. For each Prometheus alert, an n8n workflow lets an LLM investigate through MCP servers (metrics, logs, cluster state, node diagnostics) and draft a remediation plan. An operator reviews it in the web monitoring service (WMS), and the solution action module (SAM) runs the approved plan through the cluster's API server with a least-privilege account — no SSH — recording each result and supporting rollback.
