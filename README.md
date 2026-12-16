@@ -12,22 +12,22 @@ Prometheus → Alertmanager → n8n (LLM ⇄ MCP 서버) → WMS (운영자 승�
 
 ## 구성
 
-| 디렉터리 | 역할 |
-|---|---|
-| [`n8n/`](n8n/) | 알람 수신, LLM 분석(ReAct)·해결 계획 생성·검증, 승인 결과 처리 워크플로우 |
-| [`mcp_server/`](mcp_server/) | Prometheus·Loki·Kubernetes·노드 진단 조회를 MCP 도구로 제공하는 읽기 전용 서버 4종과 서비스 통합 Docker Compose |
-| [`wms/`](wms/) | 운영자 관제 웹(Web Monitoring Service) — 알람·해결 계획 검토, 승인·거절, 롤백, 클러스터 등록 |
-| [`sam/`](sam/) | 조치 모듈(Solution & Action Module) — 승인된 계획을 쿠버네티스 명령·노드 명령으로 실행하고 롤백 |
-| [`node-action-agent/`](node-action-agent/) | SAM의 노드 명령을 SSH 없이 그 노드에서 실행하는 DaemonSet 에이전트 |
-| [`node-diag-agent/`](node-diag-agent/) | 디스크·프로세스·커널 로그처럼 노드에서만 볼 수 있는 원인 정보를 읽기 전용으로 모으는 DaemonSet |
-| [`infra/`](infra/) | 모니터링 스택(Prometheus·Alertmanager·Loki·Grafana) 매니페스트, 조회용·조치용 계정 권한(RBAC), apiserver 감사 로그 정책, 장애 주입 실험 |
+| 디렉터리                                   | 역할                                                                                                                                    |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| [`n8n/`](n8n/)                             | 알람 수신, LLM 분석(ReAct)·해결 계획 생성·검증, 승인 결과 처리 워크플로우                                                               |
+| [`mcp_server/`](mcp_server/)               | Prometheus·Loki·Kubernetes·노드 진단 조회를 MCP 도구로 제공하는 읽기 전용 서버 4종과 서비스 통합 Docker Compose                         |
+| [`wms/`](wms/)                             | 운영자 관제 웹(Web Monitoring Service) — 알람·해결 계획 검토, 승인·거절, 롤백, 클러스터 등록                                            |
+| [`sam/`](sam/)                             | 조치 모듈(Solution & Action Module) — 승인된 계획을 쿠버네티스 명령·노드 명령으로 실행하고 롤백                                         |
+| [`node-action-agent/`](node-action-agent/) | SAM의 노드 명령을 SSH 없이 그 노드에서 실행하는 DaemonSet 에이전트                                                                      |
+| [`node-diag-agent/`](node-diag-agent/)     | 디스크·프로세스·커널 로그처럼 노드에서만 볼 수 있는 원인 정보를 읽기 전용으로 모으는 DaemonSet                                          |
+| [`infra/`](infra/)                         | 모니터링 스택(Prometheus·Alertmanager·Loki·Grafana) 매니페스트, 조회용·조치용 계정 권한(RBAC), apiserver 감사 로그 정책, 장애 주입 실험 |
 
 ## 시작하기
 
 1. 대상 클러스터에 `infra/` 매니페스트를 적용합니다 — 모니터링 스택, 에이전트 2종, 조회용·조치용 계정 ([안내](infra/README.md)).
 2. `mcp_server/`에서 `.env.stack.example`을 `.env`로, `../sam/.env.example`을 `.env.sam`으로 복사해 값을 채운 뒤 `docker compose up -d`로 PostgreSQL·WMS·SAM·MCP 서버를 함께 띄웁니다 ([안내](mcp_server/DOCKER_COMPOSE_GUIDE.md)).
 3. n8n에서 `n8n/AI_Assistant_ReAct_MCP.json`을 가져와 LLM API 자격 증명과 MCP·WMS·SAM 주소를 설정하고 활성화합니다 ([안내](n8n/README_ReAct_MCP.md)).
-4. WMS의 '클러스터 자동 가져오기'에서 대상 클러스터 접속 정보(조회용·조치용 토큰)를 등록합니다.
+4. WMS의 '클러스터 자동 가져오기'에서 대상 클러스터 접속 정보(조회용 조치용 토큰, IP 등)를 등록합니다.
 
 ## 사사
 
